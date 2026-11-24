@@ -162,6 +162,20 @@ def match_firms(a: pd.DataFrame, lookup: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+MATCHED_STATE_ZIP = r",\s*([A-Za-z]{2}),?\s+(\d{5})(?:-\d{4})?(?:,\s*USA)?\s*$"
+
+
+def implausible_match(g: pd.DataFrame) -> pd.Series:
+    """True where the matched address is in another state AND another ZIP code than the
+    firm's address (e.g. '243 Main St, Norwich, CT 06360' matched to Hackensack, NJ in
+    the older addresscleaner records). A wrong state with the right ZIP is a typo in the
+    IRS file and the match is kept."""
+    m = g["matched_address"].astype("string").str.extract(MATCHED_STATE_ZIP)
+    st, zp = m[0].str.upper(), m[1]
+    bad = st.notna() & zp.notna() & st.ne(g["state"].astype("string").str.upper()) & zp.ne(g["zip5"])
+    return bad.fillna(False).astype(bool)
+
+
 # ---------------------------------------------------------------------------
 # prepare
 # ---------------------------------------------------------------------------

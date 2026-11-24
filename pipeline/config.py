@@ -26,6 +26,13 @@ RESULT_DIR = GEOCODE_DIR / "results"         # CSVs returned by the Census geoco
 BATCH_KEYS = GEOCODE_DIR / "batch_keys.csv"  # batch row id -> address_key
 CENSUS_BATCH_SIZE = 9999                     # Census limit is 10,000 rows per file
 
+# --- Area profiles: boundaries, Census ACS, IRS SOI (pipeline.fetch_external) ---
+EXTERNAL_DIR = ROOT / "data" / "external"    # downloads, not in git
+GEO_YEAR = 2024     # cartographic boundary files: 2020 tracts, Connecticut planning regions
+ZCTA_YEAR = 2020    # ZCTAs are redrawn only for each decennial census
+ACS_YEAR = 2024     # ACS 5-year 2020-2024 (matches the 2024 boundaries)
+SOI_YEAR = 2023     # IRS SOI individual income tax statistics, county and ZIP code data
+
 # --- Outputs -------------------------------------------------------------
 INTERIM_DIR = ROOT / "data" / "interim"
 OUTPUT_DIR = ROOT / "data" / "output"
@@ -33,6 +40,9 @@ EXPORT_CSV = OUTPUT_DIR / f"ecds_firms_{RELEASE}.csv"
 DICTIONARY_MD = OUTPUT_DIR / "data_dictionary.md"
 SITE_DIR = ROOT / "docs"                     # GitHub Pages serves /docs on main
 SITE_DATA_DIR = SITE_DIR / "data"
+SITE_AREA_DIR = SITE_DATA_DIR / "areas"          # area statistics, rebuilt with every build
+SITE_GEO_DIR = SITE_DIR / "geo" / str(GEO_YEAR)  # boundaries, rebuilt only when GEO_YEAR changes
+SITE_CONTEXT_DIR = SITE_DIR / "context" / f"acs{ACS_YEAR}-soi{SOI_YEAR}"  # ACS + SOI per area; rebuilt when missing
 
 # --- Firm size buckets (YTD transmitted returns), same as the old R code -
 LARGE_FIRM_SIZE = 10_000

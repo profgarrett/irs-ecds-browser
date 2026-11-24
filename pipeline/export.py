@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from pipeline import clean, config, geocode
+from pipeline import areas, clean, config, geocode
 
 DESCRIPTIONS = {
     "cust_id": "IRS customer id (one per e-file application / office)",
@@ -29,9 +29,13 @@ DESCRIPTIONS = {
     "geo_precision": "address = matched street address; zip = ZIP-code centroid fallback; none = no location",
     "geo_address_source": "Which address was geocoded: business, or mailing when business is blank",
     "geo_matched_address": "Address as standardized by the geocoder",
-    "geo_state_fips": "State FIPS code (address matches only)",
-    "geo_county_fips": "County FIPS code (address matches only)",
-    "geo_county_name": "County name (address matches only)",
+    "geo_state_fips": "State FIPS code (2 digits) of the county below",
+    "geo_county_fips": "County FIPS code within the state (3 digits)",
+    "geo_county_geoid": "County GEOID (5 digits: state + county); 2024 boundaries, so Connecticut uses planning regions",
+    "geo_county_name": "County name from the Census boundary file",
+    "geo_tract_geoid": "Census tract GEOID (11 digits, 2020 tracts); blank for ZIP-center locations",
+    "geo_zcta": "ZIP Code Tabulation Area (2020) containing the location; for ZIP-center locations, the ZCTA with the business ZIP",
+    "geo_area_method": "How the areas were found: point = location inside the polygons; nearest = within 1 km of the nearest polygon; zip = ZIP-code center (county and ZCTA only); geocoder = FIPS from the geocoder (boundary files missing); none",
     "ytd_trnsmt_ret": "Returns transmitted year-to-date", "ytd_act_ret": "Returns accepted YTD",
     "ytd_rej_ret": "Returns rejected YTD", "ytd_bal_due": "Balance-due returns YTD", "ytd_eft": "EFT returns YTD",
     "ytd_reject_rate": "ytd_rej_ret / ytd_trnsmt_ret",
@@ -57,6 +61,11 @@ def build() -> pd.DataFrame:
     with geocode.connect() as con:
         g = geocode.match_firms(a, geocode.db_lookup(con))
         zips = geocode.zip_centroids(con)
+    bad = geocode.implausible_match(g)
+    if bad.any():
+        print(f"ignoring {bad.sum():,} geocodes in another state and ZIP code than the firm's address "
+              "(these firms use their ZIP-code center instead)")
+        g.loc[bad, ["lon", "lat", "matched_address", "state_fips", "county_fips", "county_name"]] = pd.NA
     g["geo_precision"] = "address"
     g.loc[g["lon"].isna(), "geo_precision"] = pd.NA
     z = g[["zip5"]].merge(zips, on="zip5", how="left")
@@ -78,12 +87,23 @@ def build() -> pd.DataFrame:
         if col.startswith("partners_") or col == "contacts_total":
             df[col] = df[col].fillna(0).astype("int64")
 
+    # States, counties, tracts and ZCTAs from the Census boundary files. This replaces the
+    # geocoder's FIPS codes, which were not zero-padded for older addresses.
+    if areas.have_boundaries():
+        a = areas.assign(df)
+    else:
+        print("note: no boundary files in data/external/geo (run pipeline.fetch_external); "
+              "using the geocoder's county codes and no tracts or ZCTAs")
+        a = areas.pad_fips(df)
+    df = df.drop(columns=["geo_state_fips", "geo_county_fips", "geo_county_name"]).join(a)
+
     first = ["cust_id", "legal_name", "dba_name", "supercompany", "supercompany_id",
              "is_filer", "is_filer_prv1", "is_filer_prv2", "firm_size",
              "busn_addr1", "busn_addr2", "busn_addr3", "busn_city", "busn_state", "busn_postal",
              "busn_zip5", "busn_country",
              "geo_lat", "geo_lon", "geo_precision", "geo_address_source", "geo_matched_address",
-             "geo_state_fips", "geo_county_fips", "geo_county_name", "phone", "area_code"]
+             "geo_state_fips", "geo_county_fips", "geo_county_geoid", "geo_county_name",
+             "geo_tract_geoid", "geo_zcta", "geo_area_method", "phone", "area_code"]
     returns = [c for c in df.columns if c.split("_")[0] in ("ytd", "prv1", "prv2")]
     returns += ["reject_rate_change", "trnsmit_rate_change"]
     people = (["primary_contact_name", "primary_contact_phone", "contacts_total", "contact_names",
@@ -123,6 +143,7 @@ def main():
     write_dictionary(df)
     print(f"wrote {config.EXPORT_CSV.relative_to(config.ROOT)}: {len(df):,} rows x {df.shape[1]} columns")
     print("geo_precision:", df["geo_precision"].value_counts().to_dict())
+    print("geo_area_method:", df["geo_area_method"].value_counts().to_dict())
     print("filers:", df["is_filer"].value_counts().to_dict())
 
 

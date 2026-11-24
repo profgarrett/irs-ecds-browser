@@ -1,4 +1,11 @@
-/* IRS e-File Provider Map — static site, data built by pipeline/build_site.py */
+/* IRS e-File Provider Map — static site, data built by pipeline/build_site.py.
+
+   Three views, chosen with the toggle at the top of the panel or by clicking the map:
+     nation  state borders and one bubble per state (abbreviation and number of firms)
+     state   county borders and one bubble per county of the chosen state
+     county  every firm in the chosen county
+   All counts follow the search box and the advanced filters. areas.js draws the area
+   profile panel (window.ECDSProfile). */
 (function () {
   "use strict";
 
@@ -10,20 +17,38 @@
   const SIZE_LABELS = { tiny: "Tiny <100", small: "Small 100+", medium: "Medium 1k+", large: "Large 10k+" };
   const css = getComputedStyle(document.documentElement);
   const SIZE_COLORS = ["tiny", "small", "medium", "large"].map((s) => css.getPropertyValue("--size-" + s).trim());
+  const LEVELS = ["nation", "state", "county"];
+  const HINT = {
+    nation: "Click a state to see its counties.",
+    state: "Click a county to see its firms.",
+    county: "Click a firm for details, or another county to move there.",
+  };
+  const LIST_SIZE = 100;         // firms listed under the search box
+  const CLUSTER_ABOVE = 60000;   // a county is never clustered; a very broad search may be
+  const US_BOUNDS = [[-124.8, 24.4], [-66.9, 49.4]];   // lower 48
 
   const $ = (id) => document.getElementById(id);
   const fmt = new Intl.NumberFormat("en-US");
+  const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const pct = (v) => (v == null ? "–" : (v * 100).toFixed(1) + "%");
   const num = (v) => (v == null ? "–" : fmt.format(v));
   const phone = (p) => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || "");
+  const pad5 = (n) => String(n).padStart(5, "0");
+  const EMPTY = { type: "FeatureCollection", features: [] };
+  const narrow = () => window.matchMedia("(max-width: 640px)").matches;
 
   let D = null;            // points.json, decoded (see loadData)
   let names = null;        // names.json: n, sc, c, r — loaded after the map is drawn
-  let namesReady = null;   // promise for names
-  let searchText = null;   // lazily built lower-case search strings
+  let namesReady = null;
+  let searchText = null;
   let mapReady = false, dataReady = false;
   const detailCache = new Map();
+
+  // Current view, and the last state / county chosen (the toggle can go back to them).
+  const V = { level: "nation", state: null, county: null };
+  const mem = { state: null, county: null };
+  let autoProfile = true;   // open the profile on each state / county until the reader closes it
 
   // ---------------------------------------------------------------- map
   const map = new maplibregl.Map({
@@ -47,10 +72,13 @@
     if (mapReady) return;
     mapReady = true;
     const hasGlyphs = !!map.getStyle().glyphs;
-    map.addSource("firms", {
-      type: "geojson", data: { type: "FeatureCollection", features: [] },
-      cluster: true, clusterRadius: 48, clusterMaxZoom: 11,
-    });
+    for (const id of ["area-mask", "area-sel", "borders"]) map.addSource(id, { type: "geojson", data: EMPTY });
+    map.addSource("firms", { type: "geojson", data: EMPTY, cluster: false, clusterRadius: 48, clusterMaxZoom: 11 });
+    map.addLayer({ id: "area-mask", type: "fill", source: "area-mask", paint: { "fill-color": "#16212b", "fill-opacity": 0.14 } });
+    map.addLayer({ id: "borders", type: "line", source: "borders",
+      paint: { "line-color": "#5f6f7e", "line-opacity": 0.75, "line-width": 0.9 } });
+    map.addLayer({ id: "area-sel-casing", type: "line", source: "area-sel", paint: { "line-color": "#ffffff", "line-width": 4.5, "line-opacity": 0.9 } });
+    map.addLayer({ id: "area-sel-line", type: "line", source: "area-sel", paint: { "line-color": "#1f5f8b", "line-width": 2.2 } });
     map.addLayer({
       id: "clusters", type: "circle", source: "firms", filter: ["has", "point_count"],
       paint: {
@@ -83,7 +111,6 @@
       const src = map.getSource("firms");
       const zoom = await src.getClusterExpansionZoom(f.properties.cluster_id);
       if (zoom > 11 || map.getZoom() >= 11) {
-        // Many firms at one spot (same building or ZIP centroid): list them instead.
         const leaves = await src.getClusterLeaves(f.properties.cluster_id, 200, 0);
         showList(f.geometry.coordinates, leaves.map((l) => l.properties.i));
       } else {
@@ -99,7 +126,10 @@
       map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", l, () => (map.getCanvas().style.cursor = ""));
     }
-    if (dataReady) apply();
+    map.on("mousedown", () => { popupAtDown = !!(popup && popup.isOpen()); });
+    map.on("touchstart", () => { popupAtDown = !!(popup && popup.isOpen()); });
+    map.on("click", onMapClick);
+    if (dataReady) start();
   }
 
   // ---------------------------------------------------------------- data
@@ -126,10 +156,11 @@
       z[k] = a & 3; f[k] = (a >> 2) & 1; p[k] = (a >> 3) & 1;
     }
     D = { v: P.v, release: P.release, states: P.states, sizes: P.sizes, rowsPerShard: P.rows_per_shard,
-          N, x, y, z, f, p, s: Int16Array.from(P.s) };
+          N, x, y, z, f, p, s: Int16Array.from(P.s),
+          stateFips: P.state_fips || [], stateNames: P.state_names || P.states,
+          statePt: statePoints(P.state_pt || [], P.states.length, x, y, P.s) };
+    D.stateIdx = new Map(D.stateFips.map((fp, i) => [fp, i]));
     $("release").textContent = `ECDS FOIA extract of ${D.release} · ${fmt.format(D.N)} firms mapped`;
-    const sel = $("state");
-    D.states.forEach((s, i) => sel.add(new Option(s, i)));
     buildSizeChips();
     namesReady = getJSON("data/names.json").then((n) => {
       if (n.v !== D.v) throw new Error(STALE);
@@ -138,12 +169,113 @@
     namesReady.catch((err) => { $("search").placeholder = "Search unavailable: " + err.message; });
     dataReady = true;
     $("loading").hidden = true;
-    if (mapReady) apply();
+    if (mapReady) start();
   }
 
+  // Bubble position per state: from the build (inside the state's outline), else the
+  // median location of the state's firms.
+  function statePoints(pts, n, x, y, s) {
+    const out = pts.slice(0, n);
+    const missing = [];
+    for (let i = 0; i < n; i++) if (!out[i]) missing.push(i);
+    if (!missing.length) return out;
+    const xs = Array.from({ length: n }, () => []), ys = Array.from({ length: n }, () => []);
+    for (let k = 0; k < x.length; k++) if (s[k] >= 0 && !out[s[k]]) { xs[s[k]].push(x[k]); ys[s[k]].push(y[k]); }
+    const med = (a) => { a.sort((p, q) => p - q); return a[a.length >> 1]; };
+    for (const i of missing) if (xs[i].length) out[i] = [med(xs[i]), med(ys[i])];
+    return out;
+  }
+
+  // Area data (pipeline/area_stats.py, pipeline/areas.py): loaded the first time a state is opened.
+  const A = { files: new Map(), geo: new Map(), available: null };
+  function fetchJSON(url, build) {
+    if (!A.files.has(url)) {
+      const p = getJSON(url).then((d) => {
+        if (build && d.v !== D.v) throw new Error(STALE);
+        return d;
+      });
+      A.files.set(url, p);
+      p.catch(() => A.files.delete(url));
+    }
+    return A.files.get(url);
+  }
+  let areasReady = null;
+  function loadAreas() {
+    if (!areasReady) {
+      areasReady = (async () => {
+        const meta = await fetchJSON("data/areas/state.json", true);
+        const [ctx, index] = await Promise.all([fetchJSON(`${meta.context}/state.json`), fetchJSON(`${meta.geo}/index.json`)]);
+        Object.assign(A, { meta, ctxMeta: ctx, index });
+        A.stateById = new Map(index.states.map((s) => [s[0], { id: s[0], abbr: s[1], name: s[2], bbox: s[3], pt: s[4] }]));
+        A.countyById = new Map(index.counties.map((c) => [c[0], { id: c[0], name: c[1], bbox: c[2], pt: c[3] }]));
+        A.zctaById = new Map(index.zctas.map((zz) => [zz[0], { id: zz[0], bbox: zz[1], home: zz[2] }]));
+        const f = await fetchJSON("data/areas/firms.json", true);
+        A.county = unrle(f.county, D.N);
+      })();
+      areasReady.catch(() => { areasReady = null; });
+    }
+    return areasReady;
+  }
+  function unrle(arr, n) {
+    const out = new Int32Array(n);
+    let k = 0;
+    for (let i = 0; i < arr.length; i += 2) { out.fill(arr[i], k, k + arr[i + 1]); k += arr[i + 1]; }
+    return out;
+  }
+
+  // Boundaries: integer coordinates (1/scale degrees); each ring starts absolute, then differences.
+  function decodeLayer(L) {
+    const s = L.scale, feats = new Map();
+    L.ids.forEach((id, i) => {
+      let w = 180, so = 90, e = -180, n = -90;
+      const polys = L.g[i].map((poly) => poly.map((ring) => {
+        const out = new Array(ring.length / 2);
+        let x = 0, y = 0;
+        for (let j = 0; j < ring.length; j += 2) {
+          x += ring[j]; y += ring[j + 1];
+          const X = x / s, Y = y / s;
+          out[j / 2] = [X, Y];
+          if (X < w) w = X; if (X > e) e = X; if (Y < so) so = Y; if (Y > n) n = Y;
+        }
+        return out;
+      }));
+      feats.set(id, { id, polys, bbox: [w, so, e, n] });
+    });
+    return feats;
+  }
+  let geoDir = null;
+  async function geoFile(rel) {
+    if (!geoDir) {
+      // The boundary folder is named in the area data; fall back to the default.
+      try { geoDir = (await fetchJSON("data/areas/state.json", true)).geo; } catch (err) { geoDir = "geo/2024"; }
+    }
+    if (!A.geo.has(rel)) {
+      const p = fetchJSON(`${geoDir}/${rel}`).then(decodeLayer);
+      A.geo.set(rel, p);
+      p.catch(() => A.geo.delete(rel));
+    }
+    return A.geo.get(rel);
+  }
+  function inRing(x, y, r) {
+    let c = false;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const xi = r[i][0], yi = r[i][1], xj = r[j][0], yj = r[j][1];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  }
+  function findIn(feats, x, y) {
+    for (const f of feats.values()) {
+      const b = f.bbox;
+      if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue;
+      if (f.polys.some((p) => p.reduce((c, r) => (inRing(x, y, r) ? !c : c), false))) return f;
+    }
+    return null;
+  }
+  const toFeature = (f) => ({ type: "Feature", properties: { id: f.id }, geometry: { type: "MultiPolygon", coordinates: f.polys } });
+
+  // ---------------------------------------------------------------- filters
   function buildSizeChips() {
-    const counts = [0, 0, 0, 0];
-    for (let k = 0; k < D.N; k++) counts[D.z[k]]++;
     $("sizes").innerHTML = D.sizes.map((s, i) => `
       <label class="size-chip"><input type="checkbox" value="${i}" checked>
         <span class="dot" style="background:${SIZE_COLORS[i]}"></span>${esc(SIZE_LABELS[s] || s)}
@@ -153,31 +285,37 @@
   function currentFilter() {
     const filer = document.querySelector('input[name="filer"]:checked').value;
     const sizes = new Set([...document.querySelectorAll("#sizes input:checked")].map((x) => +x.value));
-    const st = $("state").value === "" ? -1 : +$("state").value;
     const approx = $("approx").checked;
     const q = $("search").value.trim().toLowerCase();
-    return { filer, sizes, st, approx, q };
+    return { filer, sizes, approx, q };
   }
 
   function matches(k, F) {
     if (F.filer !== "all" && D.f[k] !== +F.filer) return false;
     if (!F.sizes.has(D.z[k])) return false;
-    if (F.st >= 0 && D.s[k] !== F.st) return false;
     if (!F.approx && D.p[k] === 1) return false;
     if (F.q) {
-      if (!searchText) searchText = names.n.map((n, i) => (n + " | " + names.sc[i] + " | " + names.c[i]).toLowerCase());
+      if (!searchText) searchText = names.n.map((n, i) => [n, names.sc[i], names.c[i], names.l ? names.l[i] : ""].join(" | ").toLowerCase());
       if (!F.q.split(/\s+/).every((w) => searchText[k].includes(w))) return false;
     }
     return true;
   }
 
-  let lastStateFit = -1;
+  // One line under "Advanced filters" saying what the filters currently keep.
+  function filterSummary(F) {
+    const parts = [F.filer === "1" ? "filers this year" : F.filer === "0" ? "non-filers" : "all firms"];
+    if (F.sizes.size < 4) parts.push(`${F.sizes.size} of 4 sizes`);
+    if (!F.approx) parts.push("exact locations only");
+    $("adv-note").textContent = parts.join(" · ");
+  }
+
+  // ---------------------------------------------------------------- drawing
   let waitingForNames = false;
   function apply() {
     if (!D || !mapReady) return;
     const F = currentFilter();
+    filterSummary(F);
     if (F.q && !names) {
-      // Search needs names.json, which loads after the map is drawn.
       $("count").textContent = "…";
       if (!waitingForNames) {
         waitingForNames = true;
@@ -185,43 +323,322 @@
       }
       return;
     }
+    const lvl = V.level;
+    const byCounty = lvl !== "nation" && A.county;
+    if (lvl !== "nation" && A.available && !A.county) return;   // still loading
+    // Firms in the current state or county (without area data: the state by address).
+    let inScope = null;
+    if (lvl === "state") {
+      const st = +V.state, si = D.stateIdx.get(V.state);
+      inScope = byCounty ? (k) => A.county[k] >= 0 && Math.floor(A.county[k] / 1000) === st : (k) => D.s[k] === si;
+    } else if (lvl === "county") {
+      const co = +V.county;
+      inScope = (k) => A.county[k] === co;
+    }
+    const showFirms = lvl === "county" || (lvl === "state" && !byCounty);
+    const stateCounts = new Int32Array(D.states.length);
+    const countyCounts = new Map();
     const feats = [];
-    const hits = [];
-    let minX = 180, minY = 90, maxX = -180, maxY = -90;
+    const top = [];   // the LIST_SIZE firms with the most returns, most first
+    const addTop = (k) => {
+      const r = names.r[k];
+      if (top.length === LIST_SIZE && r <= names.r[top[LIST_SIZE - 1]]) return;
+      let lo = 0, hi = top.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (names.r[top[mid]] >= r) lo = mid + 1; else hi = mid; }
+      top.splice(lo, 0, k);
+      if (top.length > LIST_SIZE) top.pop();
+    };
+    let total = 0;
     for (let k = 0; k < D.N; k++) {
+      if (inScope && !inScope(k)) continue;
       if (!matches(k, F)) continue;
-      const x = D.x[k], y = D.y[k];
-      feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [x, y] }, properties: { i: k, z: D.z[k], f: D.f[k], p: D.p[k] } });
-      if (F.q) hits.push(k);
-      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (lvl === "nation" && D.s[k] < 0) continue;   // abroad or not placed in a state
+      total++;
+      if (names) addTop(k);
+      if (lvl === "nation") stateCounts[D.s[k]]++;
+      else if (!showFirms) countyCounts.set(A.county[k], (countyCounts.get(A.county[k]) || 0) + 1);
+      else feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [D.x[k], D.y[k]] },
+                        properties: { i: k, z: D.z[k], f: D.f[k], p: D.p[k] } });
     }
-    map.getSource("firms").setData({ type: "FeatureCollection", features: feats });
-    $("count").textContent = fmt.format(feats.length);
-    renderResults(F.q ? hits.sort((a, b) => names.r[b] - names.r[a]).slice(0, 100) : null);
-    // Zoom to a newly chosen state, or to search hits when there are few.
-    if ((F.st >= 0 && F.st !== lastStateFit) || (F.q && feats.length > 0 && feats.length <= 200)) {
-      if (feats.length) map.fitBounds([[minX, minY], [maxX, maxY]], { padding: 60, maxZoom: 13, duration: 600 });
+    if (lvl === "nation") {
+      drawBubbles([...stateCounts].map((n, i) => ({
+        key: "s" + i, n, pt: D.statePt[i], abbr: D.states[i], name: D.stateNames[i] || D.states[i],
+        go: () => D.stateFips[i] && goState(D.stateFips[i]),
+      })), "state");
+    } else if (!showFirms) {
+      drawBubbles([...countyCounts].filter(([c]) => c >= 0).map(([c, n]) => {
+        const info = A.countyById.get(pad5(c)) || {};
+        return { key: "c" + c, n, pt: info.pt, name: info.name || pad5(c), go: () => goCounty(pad5(c)) };
+      }), "county");
+    } else {
+      drawBubbles([], "none");
     }
-    lastStateFit = F.st;
+    setClustering(feats.length > CLUSTER_ABOVE);
+    map.getSource("firms").setData(showFirms ? { type: "FeatureCollection", features: feats } : EMPTY);
+    $("count").textContent = fmt.format(total);
+    $("count-label").textContent = lvl === "nation" ? "firms in the US"
+      : lvl === "state" ? `firms in ${placeName("state")}` : `firms in ${placeName("county")}`;
+    renderResults(names ? top : null, total);
+    if (!names && !waitingForNames) {
+      waitingForNames = true;
+      namesReady.then(() => { waitingForNames = false; apply(); }, () => {});
+    }
   }
 
-  function renderResults(hits) {
-    const box = $("results");
-    if (!hits) { box.hidden = true; return; }
-    box.hidden = false;
-    $("result-list").innerHTML = hits.length ? hits.map((k) => `
+  let clusterOn = false;
+  function setClustering(on) {
+    if (on === clusterOn) return;
+    clusterOn = on;
+    map.getSource("firms").setClusterOptions({ cluster: on, clusterRadius: 48, clusterMaxZoom: 11 });
+  }
+
+  // Bubbles are HTML buttons placed on the map: they need no map fonts and work from the
+  // keyboard. Area grows with the count; smaller bubbles sit on top where they overlap.
+  const markers = new Map();
+  function drawBubbles(items, kind) {
+    const live = items.filter((b) => b.n > 0 && b.pt);
+    const max = Math.max(1, ...live.map((b) => b.n));
+    const keep = new Set();
+    const small = window.innerWidth < 700;
+    for (const b of live) {
+      keep.add(b.key);
+      let m = markers.get(b.key);
+      if (!m) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = `bubble bubble-${kind}`;   // before the Marker adds its own classes
+        el.addEventListener("click", (e) => { e.stopPropagation(); m.go(); });
+        m = { el, marker: new maplibregl.Marker({ element: el }).setLngLat(b.pt).addTo(map) };
+        markers.set(b.key, m);
+      }
+      m.go = b.go;
+      const r = kind === "state"
+        ? (small ? 15 + 11 * Math.sqrt(b.n / max) : 19 + 21 * Math.sqrt(b.n / max))
+        : (small ? 10 + 9 * Math.sqrt(b.n / max) : 12 + 16 * Math.sqrt(b.n / max));
+      const d = 2 * Math.round(r);
+      m.el.hidden = false;
+      m.el.style.width = m.el.style.height = `${d}px`;
+      m.el.style.zIndex = String(1000 - d);
+      m.el.innerHTML = kind === "state"
+        ? `<b>${esc(b.abbr)}</b><span>${compact.format(b.n)}</span>`
+        : `<span>${compact.format(b.n)}</span>`;
+      const next = kind === "state" ? "its counties" : "its firms";
+      m.el.title = `${b.name}: ${fmt.format(b.n)} firms. Click to see ${next}.`;
+      m.el.setAttribute("aria-label", `${b.name}: ${fmt.format(b.n)} firms. Show ${next}.`);
+    }
+    markers.forEach((m, key) => { if (!keep.has(key)) m.el.hidden = true; });
+  }
+
+  async function drawBorders() {
+    const seq = ++bordersSeq;
+    let feats = [];
+    try {
+      if (V.level === "nation") {
+        feats = [...(await geoFile("states.json")).values()];
+      } else if (A.available) {
+        const all = await geoFile("counties.json");
+        feats = [...all.values()].filter((f) => f.id.startsWith(V.state));
+      }
+    } catch (err) { return; }   // no boundary files: the map works without borders
+    if (seq !== bordersSeq) return;
+    map.getSource("borders").setData({ type: "FeatureCollection", features: feats.map(toFeature) });
+    map.setPaintProperty("borders", "line-width", V.level === "nation" ? 0.9 : 0.6);
+  }
+  let bordersSeq = 0;
+
+  function drawSelection(f) {
+    if (!f) {
+      map.getSource("area-sel").setData(EMPTY);
+      map.getSource("area-mask").setData(EMPTY);
+      return;
+    }
+    map.getSource("area-sel").setData(toFeature(f));
+    const world = [[-180, -85], [180, -85], [180, 85], [-180, 85], [-180, -85]];
+    const holes = f.polys.map((p) => p[0].slice().reverse());
+    map.getSource("area-mask").setData({ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [world, ...holes] } });
+  }
+
+  // Map padding that leaves the panels uncovered.
+  function padding(profileOpen) {
+    const panel = $("panel").getBoundingClientRect();
+    if (narrow()) return { top: 30, bottom: Math.min(window.innerHeight * 0.55, panel.height) + 20, left: 15, right: 15 };
+    return { top: 40, bottom: 40, left: panel.right + 30, right: profileOpen ? 440 : 60 };
+  }
+  function fit(bbox, maxZoom, profileOpen) {
+    map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: padding(profileOpen), maxZoom, duration: 700 });
+  }
+
+  // ---------------------------------------------------------------- navigation
+  let navSeq = 0;
+  function placeName(level) {
+    if (level === "state") return (A.stateById && A.stateById.get(V.state)?.name) || D.stateNames[D.stateIdx.get(V.state)] || V.state;
+    if (level === "county") return (A.countyById && A.countyById.get(V.county)?.name) || V.county;
+    return "United States";
+  }
+
+  function goNation(opts = {}) {
+    ++navSeq;
+    Object.assign(V, { level: "nation", state: null, county: null });
+    drawSelection(null);
+    drawBorders();
+    if (opts.fit !== false) map.fitBounds(US_BOUNDS, { padding: padding(false), duration: opts.instant ? 0 : 700 });
+    afterNav(opts);
+  }
+
+  async function goState(fips, opts = {}) {
+    const seq = ++navSeq;
+    if (mem.state !== fips) mem.county = null;
+    mem.state = fips;
+    Object.assign(V, { level: "state", state: fips, county: null });
+    setBusy(true);
+    try {
+      if (A.available) await loadAreas();
+      const st = (await geoFile("states.json")).get(fips);
+      if (seq !== navSeq) return;
+      drawSelection(st);
+      drawBorders();
+      if (opts.fit !== false && st) fit(st.bbox, 9, willShowProfile());
+    } catch (err) { showError(err); }
+    if (seq === navSeq) { setBusy(false); afterNav(opts); }
+  }
+
+  async function goCounty(geoid, opts = {}) {
+    if (!A.available) return;
+    const seq = ++navSeq;
+    Object.assign(V, { level: "county", state: geoid.slice(0, 2), county: geoid });
+    if (mem.state !== V.state) mem.county = null;
+    Object.assign(mem, { state: V.state, county: geoid });
+    setBusy(true);
+    try {
+      await loadAreas();
+      const co = (await geoFile("counties.json")).get(geoid);
+      if (seq !== navSeq) return;
+      drawSelection(co);
+      drawBorders();
+      if (opts.fit !== false && co) fit(co.bbox, 12.5, willShowProfile());
+    } catch (err) { showError(err); }
+    if (seq === navSeq) { setBusy(false); afterNav(opts); }
+  }
+
+  function setBusy(on) {
+    document.body.classList.toggle("busy", on);
+    if (on) $("count-label").textContent = "loading…";
+  }
+  function showError(err) { $("view-hint").textContent = err.message; }
+
+  const willShowProfile = () => !!window.ECDSProfile && autoProfile && V.level !== "nation";
+
+  function afterNav(opts = {}) {
+    updateToggle();
+    writeHash();
+    apply();
+    const P = window.ECDSProfile;
+    if (!P) return;
+    if (opts.profile || willShowProfile()) P.show(V.level === "nation" ? "us" : V.level, V.level === "nation" ? "US" : V[V.level]);
+    else if (V.level === "nation") P.hide();
+  }
+
+  function updateToggle() {
+    document.querySelectorAll("#view-toggle button").forEach((b) => {
+      const lvl = b.dataset.level;
+      b.setAttribute("aria-checked", String(lvl === V.level));
+      b.disabled = (lvl === "state" && !mem.state) || (lvl === "county" && (!mem.county || !A.available));
+      b.title = b.disabled ? (lvl === "state" ? "Click a state on the map first" : "Click a county on the map first") : "";
+    });
+    const crumbs = [];
+    if (V.level !== "nation") crumbs.push(placeName("state"));
+    if (V.level === "county") crumbs.push(placeName("county").replace(/, [A-Z]{2}$/, ""));
+    $("place").textContent = crumbs.length ? crumbs.join(" › ") : "United States";
+    $("view-hint").textContent = V.level === "state" && !A.available ? "Click a firm for details." : HINT[V.level];
+  }
+
+  function onToggle(level) {
+    if (level === "nation") goNation();
+    else if (level === "state" && mem.state) goState(mem.state);
+    else if (level === "county" && mem.county) goCounty(mem.county);
+  }
+
+  // A click on the map (not on a firm or a bubble, and not just to close a popup)
+  // opens the state or county under it.
+  let popupAtDown = false;
+  async function onMapClick(e) {
+    if (popupAtDown) return;
+    const layers = ["clusters", "points"].filter((l) => map.getLayer(l));
+    if (map.queryRenderedFeatures(e.point, { layers }).length) return;
+    const { lng, lat } = e.lngLat;
+    try {
+      if (V.level === "nation" || !A.available) {
+        const st = findIn(await geoFile("states.json"), lng, lat);
+        if (st && (V.level !== "state" || st.id !== V.state)) goState(st.id);
+        return;
+      }
+      const co = findIn(await geoFile("counties.json"), lng, lat);
+      if (!co) return;
+      if (V.level === "state" && !co.id.startsWith(V.state)) goState(co.id.slice(0, 2));
+      else if (co.id !== V.county) goCounty(co.id);
+    } catch (err) { /* outside every area */ }
+  }
+
+  // #area=state:54 / #area=county:54061 (also tract:<11 digits> -> its county); #area=us = US profile.
+  function writeHash() {
+    const h = V.level === "nation" ? "" : `#area=${V.level}:${V[V.level]}`;
+    if (location.hash !== h) history.replaceState(null, "", h || location.pathname + location.search);
+  }
+  function fromHash(opts) {
+    const m = /area=(us|state|county|tract|zcta):?(\d*)/.exec(location.hash);
+    if (!m) return false;
+    if (m[1] === "us") { goNation({ ...opts, profile: true }); return true; }
+    if (m[1] === "state" && m[2]) { goState(m[2].slice(0, 2), opts); return true; }
+    if ((m[1] === "county" || m[1] === "tract") && m[2].length >= 5 && A.available) { goCounty(m[2].slice(0, 5), opts); return true; }
+    return false;
+  }
+
+  async function start() {
+    // Area data present? Without it the map still shows state bubbles and firms by state.
+    try { const r = await fetch("data/areas/state.json", { method: "HEAD", cache: "no-cache" }); A.available = r.ok; }
+    catch (err) { A.available = false; }
+    if (!fromHash({})) goNation({ instant: true });
+    window.addEventListener("hashchange", () => {
+      if (location.hash !== (V.level === "nation" ? "" : `#area=${V.level}:${V[V.level]}`)) fromHash({});
+    });
+  }
+
+  // ---------------------------------------------------------------- search results
+  // Firms in the current area, most returns first (returns transmitted this season).
+  function renderResults(list, total) {
+    const place = V.level === "nation" ? "the US" : placeName(V.level);
+    $("results-title").textContent = `Firms in ${place.replace(/, [A-Z]{2}$/, "")}`;
+    if (!list) {
+      $("results-note").textContent = "";
+      $("result-list").innerHTML = `<li class="muted">Loading the firm list…</li>`;
+      return;
+    }
+    $("results-note").textContent = total > list.length
+      ? `top ${fmt.format(list.length)} of ${fmt.format(total)} by returns, ${seasonLabel()}`
+      : `${fmt.format(total)} by returns, ${seasonLabel()}`;
+    $("result-list").innerHTML = list.length ? list.map((k) => `
       <li tabindex="0" data-k="${k}"><span class="r-name">${esc(names.n[k])}</span>
+      ${names.l && names.l[k] ? `<span class="r-biz">${esc(names.l[k])}</span>` : ""}
       <span class="r-meta">${esc(names.c[k])}${D.s[k] >= 0 ? ", " + D.states[D.s[k]] : ""} · ${num(names.r[k])} returns</span></li>`).join("")
-      : `<li>No matches with the current filters.</li>`;
+      : `<li class="muted">No firms match the search and filters here.</li>`;
+  }
+  // "2026 to Jun 22": the season of the YTD return counts.
+  function seasonLabel() {
+    const d = new Date(D.release + "T12:00:00");
+    return `${d.getFullYear()} to ${d.toLocaleString("en-US", { month: "short" })} ${d.getDate()}`;
   }
   $("result-list").addEventListener("click", (e) => openFromList(e.target.closest("li")));
   $("result-list").addEventListener("keydown", (e) => { if (e.key === "Enter") openFromList(e.target.closest("li")); });
-  function openFromList(li) {
+  // Open the firm's county, then the firm.
+  async function openFromList(li) {
     if (!li || li.dataset.k == null) return;
     const k = +li.dataset.k;
     const ll = [D.x[k], D.y[k]];
-    // Put the firm in the lower part of the screen so the popup fits above it.
-    map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), 13), offset: [0, Math.round(map.getContainer().clientHeight * 0.3)] });
+    if (A.available) {
+      try { await loadAreas(); } catch (err) { /* show the firm anyway */ }
+      if (A.county && A.county[k] >= 0 && pad5(A.county[k]) !== V.county) await goCounty(pad5(A.county[k]), { fit: false });
+    }
+    map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), 13), offset: [0, Math.round(map.getContainer().clientHeight * 0.25)] });
     showFirm(ll, k);
   }
 
@@ -308,15 +725,33 @@
   $("search").addEventListener("input", debounced);
   document.querySelectorAll('input[name="filer"]').forEach((x) => x.addEventListener("change", apply));
   $("sizes").addEventListener("change", apply);
-  $("state").addEventListener("change", apply);
   $("approx").addEventListener("change", apply);
+  document.querySelectorAll("#view-toggle button").forEach((b) => b.addEventListener("click", () => onToggle(b.dataset.level)));
+  $("profile-btn").addEventListener("click", () => {
+    autoProfile = true;
+    const P = window.ECDSProfile;
+    if (P && A.available !== false) P.show(V.level === "nation" ? "us" : V.level, V.level === "nation" ? "US" : V[V.level]);
+  });
   $("toggle").addEventListener("click", () => {
     const body = $("panel-body");
     const open = body.hidden;
     body.hidden = !open;
     $("toggle").setAttribute("aria-expanded", String(open));
   });
-  if (window.matchMedia("(max-width: 640px)").matches) { $("panel-body").hidden = true; $("toggle").setAttribute("aria-expanded", "false"); }
+  if (narrow()) { $("panel-body").hidden = true; $("toggle").setAttribute("aria-expanded", "false"); }
+
+  // Used by areas.js (the area profile panel).
+  window.ECDS = {
+    map, getJSON, fetchJSON, loadAreas, STALE, esc, fmt, num, pct, SIZE_COLORS, SIZE_LABELS,
+    data: () => D,
+    areas: () => A,
+    go(level, id) {
+      if (level === "us" || level === "nation") goNation({ profile: true });
+      else if (level === "state") goState(id);
+      else if (level === "county") goCounty(id);
+    },
+    profileClosed() { autoProfile = false; },
+  };
 
   loadData().catch((err) => { $("loading-text").textContent = err.message; });
 })();

@@ -8,5 +8,6 @@ addresscleaner/
 data/interim/
 data/output/
 data/geocode/
+data/external/
 *.part
 __pycache__/
