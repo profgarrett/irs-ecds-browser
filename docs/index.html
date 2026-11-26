@@ -16,18 +16,18 @@
   }
 </script>
 <!-- End Google Tag Manager -->
-<title>IRS e-File Provider Map</title>
-<meta name="description" content="Map of IRS authorized e-file providers from the ECDS FOIA extract.">
+<title>Tax Practice Research</title>
+<meta name="description" content="Market and competitive analysis for tax practices: population, residents' tax returns and their trends by state and county, and the IRS authorized e-file providers competing there.">
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="map" aria-label="Map of e-file providers"></div>
 
-<aside id="panel" class="panel">
+<aside id="panel" class="panel" aria-label="Area">
   <header class="panel-head">
     <div>
-      <h1>IRS e-File Providers</h1>
+      <h1>Tax Practice Research</h1>
       <p class="sub" id="release">Loading…</p>
     </div>
     <button id="toggle" class="icon-btn" aria-expanded="true" aria-controls="panel-body" title="Show or hide the panel">
@@ -43,32 +43,50 @@
     </div>
     <div class="place-row">
       <span id="place" class="place">United States</span>
-      <button id="profile-btn" type="button" class="link-btn">Profile</button>
     </div>
     <p id="view-hint" class="hint">Click a state to see its counties.</p>
   </div>
 
   <div id="panel-body" class="panel-body">
+    <section id="area-summary" class="area-sum" aria-live="polite">
+      <p class="muted">Loading the area summary…</p>
+    </section>
+    <a id="market-go" class="b-go a-go" href="market.html">Market analysis</a>
+    <p class="a-go-note">How the area compares with others, and how it has changed.</p>
+
+    <footer class="foot">
+      Sources: Census population estimates and ACS; IRS SOI (residents' returns);
+      IRS Electronic Filing (ECDS) FOIA extract (tax preparers). Bubbles count firms by state or county;
+      in a county, each dot is a firm (hollow: no returns filed this year; faded: approximate location).
+    </footer>
+  </div>
+</aside>
+
+<aside id="builder" class="builder" hidden aria-label="Firm analysis">
+  <header class="b-head">
+    <h2>Firm analysis</h2>
+    <button id="b-collapse" class="icon-btn b-collapse" type="button" aria-expanded="false" aria-controls="b-body" title="Show or hide the firm list">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <div id="b-body" class="b-body">
+    <section class="b-step b-compare" id="b-options">
+      <span class="field-label">Compare firms in</span>
+      <div class="seg" role="radiogroup" aria-label="Compare firms in">
+        <label><input type="radio" name="bmode" value="area" checked><span>Area</span></label>
+        <label><input type="radio" name="bmode" value="box"><span>Box</span></label>
+        <label><input type="radio" name="bmode" value="firms"><span>Firms</span></label>
+      </div>
+      <div id="b-mode-body" class="b-mode-body"></div>
+    </section>
+
     <div class="stat">
       <span id="count" class="stat-num">–</span>
       <span id="count-label" class="stat-label">firms</span>
     </div>
 
-    <label class="field">
-      <span class="field-label">Search firm, business, brand, or city</span>
-      <input id="search" type="search" placeholder="e.g. Jackson Hewitt, Morgantown" autocomplete="off">
-    </label>
-
-    <div id="results" class="results">
-      <div class="results-head">
-        <span id="results-title" class="field-label">Firms</span>
-        <span id="results-note" class="results-note"></span>
-      </div>
-      <ol id="result-list"></ol>
-    </div>
-
     <details class="advanced" id="advanced">
-      <summary><span class="adv-title">Advanced filters</span><span id="adv-note" class="adv-note"></span></summary>
+      <summary><span class="adv-title">Filters</span><span id="adv-note" class="adv-note"></span></summary>
       <div class="adv-body">
         <fieldset class="field">
           <legend class="field-label">Filing status (this year)</legend>
@@ -91,25 +109,31 @@
       </div>
     </details>
 
-    <footer class="foot">
-      Source: IRS Electronic Filing (ECDS) FOIA extract. Bubbles count firms by state or county;
-      in a county, each dot is a firm (hollow: no returns filed this year; faded: approximate
-      location). Profiles add Census ACS 2020–2024 and IRS SOI 2023 figures.
-    </footer>
-  </div>
-</aside>
+    <label class="field">
+      <span class="field-label">Search firm, business, brand, or city</span>
+      <input id="search" type="search" placeholder="e.g. Jackson Hewitt, Morgantown" autocomplete="off">
+    </label>
 
-<aside id="profile" class="profile" hidden aria-label="Area profile">
-  <button id="profile-close" class="icon-btn profile-close" type="button" aria-label="Close the area profile">
-    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-  </button>
-  <div id="profile-body" class="profile-body"></div>
+    <div id="results" class="results">
+      <div class="results-head">
+        <span id="results-title" class="field-label">Largest firms</span>
+        <span id="results-note" class="results-note"></span>
+      </div>
+      <ol id="result-list"></ol>
+    </div>
+  </div>
+  <section class="b-step b-final">
+    <div id="b-summary" class="b-summary"></div>
+    <a id="b-go" class="b-go disabled" aria-disabled="true">Run competitive analysis</a>
+  </section>
 </aside>
 
 <div id="loading" class="loading" role="status"><div class="spinner"></div><span id="loading-text">Loading firms…</span></div>
 
 <script src="vendor/maplibre-gl.js"></script>
 <script src="app.js"></script>
-<script src="areas.js"></script>
+<script src="summary.js"></script>
+<script src="market.js"></script>
+<script src="builder.js"></script>
 </body>
 </html>

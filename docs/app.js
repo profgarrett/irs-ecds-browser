@@ -1,11 +1,15 @@
-/* IRS e-File Provider Map — static site, data built by pipeline/build_site.py.
+/* Tax Practice Research — map of IRS e-file providers; static site, data built by
+   pipeline/build_site.py and pipeline/market.py.
 
    Three views, chosen with the toggle at the top of the panel or by clicking the map:
      nation  state borders and one bubble per state (abbreviation and number of firms)
      state   county borders and one bubble per county of the chosen state
      county  every firm in the chosen county
-   All counts follow the search box and the advanced filters. areas.js draws the area
-   profile panel (window.ECDSProfile). */
+   The left panel is about the area: the level toggle, a short summary of the area drawn by
+   summary.js (window.ECDSSummary) and a link to the market analysis (market.html). The right
+   panel is about the firms: search, the largest firms, filters (all drawn here) and the
+   competitive-analysis builder (builder.js, through the hooks below). Counts and the list
+   follow the search box, the filters and a ZIP / tract / box selection in the builder. */
 (function () {
   "use strict";
 
@@ -23,7 +27,7 @@
     state: "Click a county to see its firms.",
     county: "Click a firm for details, or another county to move there.",
   };
-  const LIST_SIZE = 100;         // firms listed under the search box
+  const LIST_SIZE = 100;         // firms listed in the right panel
   const CLUSTER_ABOVE = 60000;   // a county is never clustered; a very broad search may be
   const US_BOUNDS = [[-124.8, 24.4], [-66.9, 49.4]];   // lower 48
 
@@ -48,7 +52,12 @@
   // Current view, and the last state / county chosen (the toggle can go back to them).
   const V = { level: "nation", state: null, county: null };
   const mem = { state: null, county: null };
-  let autoProfile = true;   // open the profile on each state / county until the reader closes it
+  // Set by builder.js: map clicks, list checkboxes, navigation and the address.
+  const hooks = { mapClick: null, suppress: null, listExtra: null, listClick: null, nav: null, hash: null };
+  // Set by builder.js when "Compare firms in" selects ZIP areas, tracts or a box: the firm
+  // count and list then show the firms in that selection ({ keys: Set of firm indexes,
+  // label }); the map keeps showing the whole view.
+  let scope = null;
 
   // ---------------------------------------------------------------- map
   const map = new maplibregl.Map({
@@ -107,6 +116,7 @@
     });
 
     map.on("click", "clusters", async (e) => {
+      if (hooks.suppress && hooks.suppress()) return;
       const f = e.features[0];
       const src = map.getSource("firms");
       const zoom = await src.getClusterExpansionZoom(f.properties.cluster_id);
@@ -118,6 +128,7 @@
       }
     });
     map.on("click", "points", (e) => {
+      if (hooks.suppress && hooks.suppress()) return;
       const feats = e.features;
       if (feats.length > 1) showList(e.lngLat, feats.map((f) => f.properties.i));
       else showFirm(feats[0].geometry.coordinates, feats[0].properties.i);
@@ -301,7 +312,7 @@
     return true;
   }
 
-  // One line under "Advanced filters" saying what the filters currently keep.
+  // One line under "Filters" saying what the filters currently keep.
   function filterSummary(F) {
     const parts = [F.filer === "1" ? "filers this year" : F.filer === "0" ? "non-filers" : "all firms"];
     if (F.sizes.size < 4) parts.push(`${F.sizes.size} of 4 sizes`);
@@ -350,11 +361,15 @@
     };
     let total = 0;
     for (let k = 0; k < D.N; k++) {
-      if (inScope && !inScope(k)) continue;
+      const inView = (!inScope || inScope(k)) && !(lvl === "nation" && D.s[k] < 0);   // (abroad or not placed in a state)
+      const inList = scope ? scope.keys.has(k) : inView;
+      if (!inView && !inList) continue;
       if (!matches(k, F)) continue;
-      if (lvl === "nation" && D.s[k] < 0) continue;   // abroad or not placed in a state
-      total++;
-      if (names) addTop(k);
+      if (inList) {
+        total++;
+        if (names) addTop(k);
+      }
+      if (!inView) continue;
       if (lvl === "nation") stateCounts[D.s[k]]++;
       else if (!showFirms) countyCounts.set(A.county[k], (countyCounts.get(A.county[k]) || 0) + 1);
       else feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [D.x[k], D.y[k]] },
@@ -376,7 +391,7 @@
     setClustering(feats.length > CLUSTER_ABOVE);
     map.getSource("firms").setData(showFirms ? { type: "FeatureCollection", features: feats } : EMPTY);
     $("count").textContent = fmt.format(total);
-    $("count-label").textContent = lvl === "nation" ? "firms in the US"
+    $("count-label").textContent = scope ? `firms in ${scope.label}` : lvl === "nation" ? "firms in the US"
       : lvl === "state" ? `firms in ${placeName("state")}` : `firms in ${placeName("county")}`;
     renderResults(names ? top : null, total);
     if (!names && !waitingForNames) {
@@ -459,13 +474,14 @@
   }
 
   // Map padding that leaves the panels uncovered.
-  function padding(profileOpen) {
+  function padding() {
     const panel = $("panel").getBoundingClientRect();
     if (narrow()) return { top: 30, bottom: Math.min(window.innerHeight * 0.55, panel.height) + 20, left: 15, right: 15 };
-    return { top: 40, bottom: 40, left: panel.right + 30, right: profileOpen ? 440 : 60 };
+    const right = document.body.classList.contains("has-builder") ? 420 : 60;
+    return { top: 40, bottom: 40, left: panel.right + 30, right };
   }
-  function fit(bbox, maxZoom, profileOpen) {
-    map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: padding(profileOpen), maxZoom, duration: 700 });
+  function fit(bbox, maxZoom) {
+    map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: padding(), maxZoom, duration: 700 });
   }
 
   // ---------------------------------------------------------------- navigation
@@ -481,8 +497,8 @@
     Object.assign(V, { level: "nation", state: null, county: null });
     drawSelection(null);
     drawBorders();
-    if (opts.fit !== false) map.fitBounds(US_BOUNDS, { padding: padding(false), duration: opts.instant ? 0 : 700 });
-    afterNav(opts);
+    if (opts.fit !== false) map.fitBounds(US_BOUNDS, { padding: padding(), duration: opts.instant ? 0 : 700 });
+    afterNav();
   }
 
   async function goState(fips, opts = {}) {
@@ -497,9 +513,9 @@
       if (seq !== navSeq) return;
       drawSelection(st);
       drawBorders();
-      if (opts.fit !== false && st) fit(st.bbox, 9, willShowProfile());
+      if (opts.fit !== false && st) fit(st.bbox, 9);
     } catch (err) { showError(err); }
-    if (seq === navSeq) { setBusy(false); afterNav(opts); }
+    if (seq === navSeq) { setBusy(false); afterNav(); }
   }
 
   async function goCounty(geoid, opts = {}) {
@@ -515,9 +531,9 @@
       if (seq !== navSeq) return;
       drawSelection(co);
       drawBorders();
-      if (opts.fit !== false && co) fit(co.bbox, 12.5, willShowProfile());
+      if (opts.fit !== false && co) fit(co.bbox, 12.5);
     } catch (err) { showError(err); }
-    if (seq === navSeq) { setBusy(false); afterNav(opts); }
+    if (seq === navSeq) { setBusy(false); afterNav(); }
   }
 
   function setBusy(on) {
@@ -526,16 +542,12 @@
   }
   function showError(err) { $("view-hint").textContent = err.message; }
 
-  const willShowProfile = () => !!window.ECDSProfile && autoProfile && V.level !== "nation";
-
-  function afterNav(opts = {}) {
+  function afterNav() {
     updateToggle();
+    if (hooks.nav) hooks.nav({ ...V });
     writeHash();
     apply();
-    const P = window.ECDSProfile;
-    if (!P) return;
-    if (opts.profile || willShowProfile()) P.show(V.level === "nation" ? "us" : V.level, V.level === "nation" ? "US" : V[V.level]);
-    else if (V.level === "nation") P.hide();
+    if (window.ECDSSummary) window.ECDSSummary.show({ ...V });
   }
 
   function updateToggle() {
@@ -562,9 +574,11 @@
   // opens the state or county under it.
   let popupAtDown = false;
   async function onMapClick(e) {
+    if (hooks.suppress && hooks.suppress()) return;
     if (popupAtDown) return;
     const layers = ["clusters", "points"].filter((l) => map.getLayer(l));
     if (map.queryRenderedFeatures(e.point, { layers }).length) return;
+    if (hooks.mapClick && (await hooks.mapClick(e))) return;
     const { lng, lat } = e.lngLat;
     try {
       if (V.level === "nation" || !A.available) {
@@ -579,15 +593,23 @@
     } catch (err) { /* outside every area */ }
   }
 
-  // #area=state:54 / #area=county:54061 (also tract:<11 digits> -> its county); #area=us = US profile.
+  // #area=state:54 / #area=county:54061 (also tract:<11 digits> -> its county); #area=us = the nation.
+  function currentHash() {
+    const parts = V.level === "nation" ? [] : [`area=${V.level}:${V[V.level]}`];
+    const extra = hooks.hash ? hooks.hash() : "";
+    if (extra) parts.push(extra);
+    return parts.length ? "#" + parts.join("&") : "";
+  }
+  let started = false;   // until start() has read the address, nothing may rewrite it
   function writeHash() {
-    const h = V.level === "nation" ? "" : `#area=${V.level}:${V[V.level]}`;
+    if (!started) return;
+    const h = currentHash();
     if (location.hash !== h) history.replaceState(null, "", h || location.pathname + location.search);
   }
   function fromHash(opts) {
     const m = /area=(us|state|county|tract|zcta):?(\d*)/.exec(location.hash);
     if (!m) return false;
-    if (m[1] === "us") { goNation({ ...opts, profile: true }); return true; }
+    if (m[1] === "us") { goNation(opts); return true; }
     if (m[1] === "state" && m[2]) { goState(m[2].slice(0, 2), opts); return true; }
     if ((m[1] === "county" || m[1] === "tract") && m[2].length >= 5 && A.available) { goCounty(m[2].slice(0, 5), opts); return true; }
     return false;
@@ -597,17 +619,18 @@
     // Area data present? Without it the map still shows state bubbles and firms by state.
     try { const r = await fetch("data/areas/state.json", { method: "HEAD", cache: "no-cache" }); A.available = r.ok; }
     catch (err) { A.available = false; }
+    started = true;
     if (!fromHash({})) goNation({ instant: true });
     window.addEventListener("hashchange", () => {
-      if (location.hash !== (V.level === "nation" ? "" : `#area=${V.level}:${V[V.level]}`)) fromHash({});
+      if (location.hash !== currentHash()) fromHash({});
     });
   }
 
   // ---------------------------------------------------------------- search results
   // Firms in the current area, most returns first (returns transmitted this season).
   function renderResults(list, total) {
-    const place = V.level === "nation" ? "the US" : placeName(V.level);
-    $("results-title").textContent = `Firms in ${place.replace(/, [A-Z]{2}$/, "")}`;
+    const place = scope ? scope.label : V.level === "nation" ? "the US" : placeName(V.level);
+    $("results-title").textContent = `Largest firms in ${place.replace(/, [A-Z]{2}$/, "")}`;
     if (!list) {
       $("results-note").textContent = "";
       $("result-list").innerHTML = `<li class="muted">Loading the firm list…</li>`;
@@ -617,17 +640,22 @@
       ? `top ${fmt.format(list.length)} of ${fmt.format(total)} by returns, ${seasonLabel()}`
       : `${fmt.format(total)} by returns, ${seasonLabel()}`;
     $("result-list").innerHTML = list.length ? list.map((k) => `
-      <li tabindex="0" data-k="${k}"><span class="r-name">${esc(names.n[k])}</span>
+      <li tabindex="0" data-k="${k}">${hooks.listExtra ? hooks.listExtra(k) : ""}<span class="r-name">${esc(names.n[k])}</span>
       ${names.l && names.l[k] ? `<span class="r-biz">${esc(names.l[k])}</span>` : ""}
       <span class="r-meta">${esc(names.c[k])}${D.s[k] >= 0 ? ", " + D.states[D.s[k]] : ""} · ${num(names.r[k])} returns</span></li>`).join("")
-      : `<li class="muted">No firms match the search and filters here.</li>`;
+      : `<li class="muted">No firms match the search and filters ${scope ? "in the selection" : "here"}.</li>`;
   }
   // "2026 to Jun 22": the season of the YTD return counts.
   function seasonLabel() {
     const d = new Date(D.release + "T12:00:00");
     return `${d.getFullYear()} to ${d.toLocaleString("en-US", { month: "short" })} ${d.getDate()}`;
   }
-  $("result-list").addEventListener("click", (e) => openFromList(e.target.closest("li")));
+  $("result-list").addEventListener("click", (e) => {
+    const box = e.target.closest("input.r-check");
+    if (box) { if (hooks.listClick) hooks.listClick(+box.dataset.k, box.checked); return; }
+    if (e.target.closest("label.r-checkwrap")) return;
+    openFromList(e.target.closest("li"));
+  });
   $("result-list").addEventListener("keydown", (e) => { if (e.key === "Enter") openFromList(e.target.closest("li")); });
   // Open the firm's county, then the firm.
   async function openFromList(li) {
@@ -727,30 +755,43 @@
   $("sizes").addEventListener("change", apply);
   $("approx").addEventListener("change", apply);
   document.querySelectorAll("#view-toggle button").forEach((b) => b.addEventListener("click", () => onToggle(b.dataset.level)));
-  $("profile-btn").addEventListener("click", () => {
-    autoProfile = true;
-    const P = window.ECDSProfile;
-    if (P && A.available !== false) P.show(V.level === "nation" ? "us" : V.level, V.level === "nation" ? "US" : V[V.level]);
-  });
   $("toggle").addEventListener("click", () => {
     const body = $("panel-body");
     const open = body.hidden;
     body.hidden = !open;
     $("toggle").setAttribute("aria-expanded", String(open));
+    // On a phone the two panels would cover each other: opening one folds the other.
+    if (open && narrow() && document.body.classList.contains("builder-open")) {
+      document.body.classList.remove("builder-open");
+      $("b-collapse").setAttribute("aria-expanded", "false");
+    }
   });
   if (narrow()) { $("panel-body").hidden = true; $("toggle").setAttribute("aria-expanded", "false"); }
 
-  // Used by areas.js (the area profile panel).
+  // Used by summary.js (left-panel area summary) and builder.js (the right panel).
   window.ECDS = {
-    map, getJSON, fetchJSON, loadAreas, STALE, esc, fmt, num, pct, SIZE_COLORS, SIZE_LABELS,
+    map, getJSON, fetchJSON, loadAreas, STALE, esc, fmt, num, pct, SIZE_COLORS, SIZE_LABELS, hooks,
     data: () => D,
     areas: () => A,
+    names: () => names,
+    namesReady: () => namesReady,
+    view: () => ({ ...V }),
+    placeName,
+    refresh: () => apply(),
+    setScope(s) {
+      if (!s && !scope) return;
+      scope = s;
+      apply();
+    },
+    writeHash: () => writeHash(),
+    fit: (bbox, maxZoom) => fit(bbox, maxZoom),
+    mapReady: () => mapReady,
+    showFirm: (k) => showFirm([D.x[k], D.y[k]], k),
     go(level, id) {
-      if (level === "us" || level === "nation") goNation({ profile: true });
+      if (level === "us" || level === "nation") goNation();
       else if (level === "state") goState(id);
       else if (level === "county") goCounty(id);
     },
-    profileClosed() { autoProfile = false; },
   };
 
   loadData().catch((err) => { $("loading-text").textContent = err.message; });

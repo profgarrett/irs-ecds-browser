@@ -36,7 +36,7 @@ SIZES = ["tiny", "small", "medium", "large"]
 SITE_COLUMNS = {"cust_id", "legal_name", "dba_name", "supercompany", "firm_size", "busn_addr1", "busn_addr2",
                 "busn_city", "busn_state", "busn_postal", "busn_country", "mail_city", "geo_lat", "geo_lon",
                 "geo_precision", "geo_matched_address", "geo_county_name", "geo_county_geoid",
-                "geo_tract_geoid", "geo_zcta", "phone", "ero_effdt", "app_submit_date",
+                "geo_tract_geoid", "geo_zcta", "phone", "ero_effdt", "ero_forms", "app_submit_date",
                 "partner_names", "contact_names"}
 ROWS_PER_SHARD = 400   # ~1,000 detail files of ~45 KB gzipped; neighbours share a file
 COORD_SCALE = 100_000  # coordinates stored as whole 1e-5 degrees (about 1 m)
@@ -108,13 +108,9 @@ def drop_redundant_brand(brands, names) -> list[str]:
     return ["" if not b or b.lower() in n.lower() else b for b, n in zip(brands, names)]
 
 
-def build(firms: pd.DataFrame, out_dir: Path, rows_per_shard: int = ROWS_PER_SHARD,
-          build_id: str | None = None, area_dir: Path | None = None,
-          state_points: dict | None = None) -> dict:
-    """Write points.json, names.json and details/ for `firms` into `out_dir`
-    (and the area profiles into `area_dir`, if given). `state_points` (FIPS -> [lon, lat])
-    places the per-state bubbles of the opening map; without it the page uses the firms' median."""
-    build_id = build_id or datetime.now().strftime("%Y%m%d-%H%M%S")
+def site_frame(firms: pd.DataFrame):
+    """The firms the site shows, in map order (row k = firm k of points.json), with display
+    names and the informative legal names. Also used by pipeline.market."""
     df = firms[(firms["geo_precision"] != "none") & firms["geo_lat"].notna() & firms["geo_lon"].notna()].copy()
     df["name"] = clean.smart_title(df["dba_name"].fillna(df["legal_name"]).fillna("(no name)"))
     df["city"] = clean.smart_title(df["busn_city"].fillna(df["mail_city"]).fillna(""))
@@ -133,12 +129,24 @@ def build(firms: pd.DataFrame, out_dir: Path, rows_per_shard: int = ROWS_PER_SHA
     df = df.sort_values(["morton", "ret", "cust_id"], ascending=[True, False, True],
                         kind="stable").reset_index(drop=True)
 
+    names = df["name"].astype(str).tolist()
+    legal = informative_legal_names(clean.smart_title(df["legal_name"].fillna("")).astype(str).tolist(), names)
+    return df, names, legal
+
+
+def build(firms: pd.DataFrame, out_dir: Path, rows_per_shard: int = ROWS_PER_SHARD,
+          build_id: str | None = None, area_dir: Path | None = None,
+          state_points: dict | None = None, market_dir: Path | None = None) -> dict:
+    """Write points.json, names.json and details/ for `firms` into `out_dir`
+    (and the area profiles into `area_dir`, if given). `state_points` (FIPS -> [lon, lat])
+    places the per-state bubbles of the opening map; without it the page uses the firms' median."""
+    build_id = build_id or datetime.now().strftime("%Y%m%d-%H%M%S")
+    df, names, legal = site_frame(firms)
     states = sorted(s for s in df["st"].unique() if s)
     st_idx = {s: i for i, s in enumerate(states)}
     size = df["firm_size"].map({s: i for i, s in enumerate(SIZES)}).astype(int).to_numpy()
     filer = df["is_filer"].fillna(False).astype(int).to_numpy()
     approx = (df["geo_precision"] == "zip").astype(int).to_numpy()
-    names = df["name"].astype(str).tolist()
 
     points = {
         "v": build_id,
@@ -162,7 +170,7 @@ def build(firms: pd.DataFrame, out_dir: Path, rows_per_shard: int = ROWS_PER_SHA
         "sc": drop_redundant_brand(df["supercompany"].fillna("").astype(str).tolist(), names),
         "c": df["city"].astype(str).tolist(),
         "r": df["ret"].tolist(),
-        "l": informative_legal_names(clean.smart_title(df["legal_name"].fillna("")).astype(str).tolist(), names),
+        "l": legal,
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -200,6 +208,12 @@ def build(firms: pd.DataFrame, out_dir: Path, rows_per_shard: int = ROWS_PER_SHA
     info = {"firms": len(df), "shards": shards, "v": build_id}
     if area_dir is not None:
         info["areas"] = area_stats.build(df, area_dir, build_id)
+        if market_dir is not None:
+            from pipeline import market
+            if market.have_inputs():
+                info["market"] = market.build(df, build_id, market_dir, names=names, legal=legal)
+            else:
+                print("no market files: overlay cache missing (run  python3 -m pipeline.market xwalk)")
     return info
 
 
@@ -233,7 +247,8 @@ def main():
     # Keep only what the site uses (the full table is ~1.4 GB in memory).
     df = df[[c for c in df.columns if c in SITE_COLUMNS or c.startswith(("is_", "ytd_", "prv1_", "prv2_", "partners_"))]]
     state_points = areas.state_label_points() if areas.have_boundaries() else None
-    info = build(df, config.SITE_DATA_DIR, area_dir=area_dir, state_points=state_points)
+    info = build(df, config.SITE_DATA_DIR, area_dir=area_dir, state_points=state_points,
+                 market_dir=config.SITE_DATA_DIR / "market" if area_dir is not None else None)
     d = config.SITE_DATA_DIR
     det = sorted((d / "details").glob("*.json"), key=lambda p: p.stat().st_size)
     print(f"{info['firms']:,} firms, build {info['v']}")
@@ -245,6 +260,8 @@ def main():
               ", ".join(f"{n:,} {l}" for l, n in info["areas"]["areas"].items()))
         print("  geo/        " + _dir_size(config.SITE_GEO_DIR))
         print("  context/    " + _dir_size(config.SITE_CONTEXT_DIR))
+        if "market" in info:
+            print("  market/     " + _dir_size(config.SITE_DATA_DIR / "market"))
 
 
 if __name__ == "__main__":

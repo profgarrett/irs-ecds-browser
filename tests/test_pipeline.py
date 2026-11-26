@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from pipeline import area_stats, areas, build_site, census, clean, config, fetch_external, geocode
+from pipeline import area_stats, areas, brands, build_site, census, clean, config, fetch_external, geocode, market, trends
 
 try:
     import geopandas as gpd
@@ -385,6 +385,104 @@ class FetchExternal(unittest.TestCase):
         r = out[1]
         self.assertEqual(r[h.index("B01003_001M")], "B01003_001M-54061")
         self.assertEqual(r[h.index("NAME")], "NAME-54061")
+
+
+class Market(unittest.TestCase):
+    def test_brand_groups(self):
+        sc = pd.Series(["Liberty Tax Service", "Libertytax", "Dba Liberty Tax Service", "Liberty Tax Suburban",
+                        "Tax Services", "H&R Block", "Block Advisors", "Smith Cpa", "Self"])
+        g = brands.brand_groups(sc)
+        self.assertEqual(list(g), ["Liberty Tax"] * 4 + ["", "H&R Block", "H&R Block", "Smith Cpa", ""])
+        ch = brands.chains(pd.Series(["Liberty Tax"] * 3 + ["Smith Cpa"] * 12 + ["Jones"] * 2), min_records=10)
+        self.assertEqual(ch, {"Smith Cpa": 12, "Liberty Tax": 3})
+
+    def test_tract_estimates_add_up_to_counties(self):
+        f = market.SOI_FIELDS
+        zip_soi = pd.DataFrame([[100] * len(f), [50] * len(f)], index=["11111", "22222"], columns=f, dtype=float)
+        w = pd.DataFrame({"zcta": ["11111", "11111", "22222"], "tract": ["54061000100", "54061000200", "54003000100"],
+                          "w": [0.25, 0.75, 1.0]})
+        county = pd.DataFrame([[200] * len(f), [40] * len(f)], index=["54061", "54003"], columns=f, dtype=float)
+        tracts = pd.Index(["54061000100", "54061000200", "54061000300", "54003000100"])
+        pop = pd.Series([100, 300, 0, 50], index=tracts)
+        est = market.tract_estimates(zip_soi, w, county, tracts, pop)
+        self.assertAlmostEqual(est.loc["54061000100", "n1"], 50.0)   # 25 of 100, scaled to the county's 200
+        self.assertAlmostEqual(est.loc["54061000200", "n1"], 150.0)
+        self.assertAlmostEqual(est.loc["54061000300", "n1"], 0.0)
+        self.assertAlmostEqual(est.loc["54003000100", "prep"], 40.0)
+
+    def test_overlay_weights_by_population(self):
+        xw = pd.DataFrame({"zcta": ["11111", "11111", "22222"], "tract": ["t1", "t2", "t2"],
+                           "share": [1.0, 0.5, 0.5], "km2": [1.0, 2.0, 2.0], "x": [0, 1, 1], "y": [0, 0, 0]})
+        out = market.overlay_weights(xw, pd.Series({"t1": 100, "t2": 200}))
+        self.assertEqual(list(out["pop"]), [100.0, 100.0, 100.0])
+        self.assertEqual(list(out["w"]), [0.5, 0.5, 1.0])
+
+    def test_shares_clip_switchers(self):
+        soi = pd.DataFrame({k: [100.0] for k in market.SOI_FIELDS})
+        soi[["elf", "cprep", "prep", "vita"]] = [[90.0, 5.0, 60.0, 5.0]]
+        self.assertAlmostEqual(market.shares(soi)["switch_share"].iloc[0], 0.30)
+        soi[["prep"]] = [[95.0]]
+        self.assertEqual(market.shares(soi)["switch_share"].iloc[0], 0.0)
+
+    def test_ring_counts(self):
+        # Points 0, 5, 20 km east of the origin; ring of 10 km around the origin and 20 km out.
+        kx = 111.32
+        qx = np.array([0.0, 5 / kx, 20 / kx]); qy = np.zeros(3)
+        out = market.ring_counts(np.array([0.0, 20 / kx]), np.array([0.0, 0.0]), qx, qy, np.array([1.0, 2.0, 4.0]), 10.0)
+        self.assertEqual(list(out), [3.0, 4.0])
+
+    def test_active_flags(self):
+        df = pd.DataFrame({"is_ero": [True, True, True, False], "is_transmitter": [True, False, False, False],
+                           "is_software_developer": [False, True, False, False], "is_online_filer": [False, False, False, False],
+                           "prv2_act_ret": [5, 5, 0, 5], "prv1_act_ret": [5, 5, 5, 5], "ytd_act_ret": [0, 0, 0, 0]})
+        a = market.active_flags(df)
+        self.assertEqual(list(a["act1"]), [True, False, True, False])   # transmitters count; software developers do not
+        self.assertEqual(list(a["act0"]), [True, False, False, False])
+
+
+class Trends(unittest.TestCase):
+    def test_popest_states_counties_us(self):
+        rows = [
+            "SUMLEV,REGION,DIVISION,STATE,COUNTY,STNAME,CTYNAME,ESTIMATESBASE2020,POPESTIMATE2020,POPESTIMATE2021,POPESTIMATE2025",
+            "040,3,5,54,000,West Virginia,West Virginia,1793755,1791420,1785526,1766107",
+            "050,3,5,54,061,West Virginia,Monongalia County,105822,105612,106412,108000",
+            "040,3,5,11,000,District of Columbia,District of Columbia,689545,670868,668791,702250",
+            "050,3,5,11,001,District of Columbia,District of Columbia,689545,670868,668791,702250",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            old = config.EXTERNAL_DIR
+            try:
+                config.EXTERNAL_DIR = Path(tmp)
+                (Path(tmp) / "popest").mkdir()
+                census.popest_path().write_text("\n".join(rows), encoding="latin-1")
+                self.assertTrue(census.have_popest())
+                pop = census.popest()
+            finally:
+                config.EXTERNAL_DIR = old
+        self.assertEqual(list(pop.columns), [2020, 2021, 2025])          # ESTIMATESBASE is not a year column
+        self.assertEqual(pop.loc["US", 2025], 1766107 + 702250)         # US = sum of the states, not of counties
+        self.assertEqual(pop.loc["54061", 2020], 105612)
+        self.assertEqual(pop.loc["54", 2021], 1785526)
+
+    def test_measures(self):
+        ids = pd.Index(["54061", "54003"])
+        pop = pd.DataFrame({2020: [100.0, 200.0], 2025: [110.0, np.nan]}, index=ids)
+        acs = pd.DataFrame({"pop": [105.0, 190.0], "income": [50000.0, 60000.0]}, index=ids)
+        f = trends.SOI_TREND
+        y18 = pd.DataFrame([[100, 40, 10, 5000, 10, 1], [0, 0, 0, 0, 0, 0]], index=ids, columns=f, dtype=float)
+        y23 = pd.DataFrame([[120, 60, 9, 7200, 12, 2], [50, 20, 5, 3000, 5, 1]], index=ids, columns=f, dtype=float)
+        prov = pd.DataFrame({k: [0, 0] for k in trends.P_FIELDS}, index=ids)
+        prov.loc["54061", ["act1", "acc0", "acc1"]] = [2, 100, 150]
+        m = trends.measures(pop, acs, {2018: y18, 2023: y23}, prov, ids)
+        self.assertAlmostEqual(m.loc["54061", "popchg"], 0.10)
+        self.assertEqual(m.loc["54003", "pop"], 190.0)                 # no estimate: ACS population
+        self.assertTrue(np.isnan(m.loc["54003", "popchg"]))
+        self.assertAlmostEqual(m.loc["54061", "prepchg"], 0.5)
+        self.assertTrue(np.isnan(m.loc["54003", "n1chg"]))             # nothing to compare with in 2018
+        self.assertAlmostEqual(m.loc["54061", "eitc_share"], 9 / 120)
+        self.assertAlmostEqual(m.loc["54061", "agi_avg"], 60000.0)
+        self.assertTrue(np.isnan(m.loc["54061", "per_active"]))        # fewer than 100 paid returns
+        self.assertAlmostEqual(m.loc["54061", "accchg"], 0.5)
 
 
 if __name__ == "__main__":

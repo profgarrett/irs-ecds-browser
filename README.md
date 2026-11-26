@@ -1,8 +1,11 @@
-# IRS ECDS e-File Provider Browser
+# Tax Practice Research (IRS ECDS e-File Provider Browser)
 
 Cleans the IRS Electronic Filing (ECDS) FOIA extract, exports one firm-level file,
-and publishes a static map of every e-file firm on GitHub Pages (`docs/`). A large
-Nation / State / County toggle at the top of the panel sets the level:
+and publishes a static site for tax practices (owners, people opening or buying a firm)
+on GitHub Pages (`docs/`): a map of every e-file firm, a market analysis of any state or
+county, and a competitive analysis of the firms in any area. The map has two panels: the
+left one is about the **area**, the right one about the **firms**. A large Nation / State /
+County toggle at the top of the left panel sets the level:
 
 - **Nation** (default): state borders and one bubble per state with its abbreviation and
   number of firms. Click a state (bubble or anywhere inside it) to open it.
@@ -10,14 +13,44 @@ Nation / State / County toggle at the top of the panel sets the level:
   Click a county to open it.
 - **County**: every firm in the county as a dot; click a dot for the firm's details.
 
-The toggle goes back up a level, or down again to the last state or county opened. Under
-the search box, the panel lists the firms in the current nation, state or county with the
-most returns this season (top 100): name, legal business name when it adds something
-(often the owner of a sole proprietorship), city, state and returns; click one to open it.
-The list and all counts follow the firm search and the "Advanced filters" box (filing
-status, firm size, approximate locations). A profile panel (provider statistics beside Census ACS and IRS
-SOI figures for the residents) opens for each state and county; "Profile" reopens it, and
-at Nation level shows the US profile. Links: `#area=state:54`, `#area=county:54061`.
+The toggle goes back up a level, or down again to the last state or county opened.
+
+**Left panel (area)**: a short summary of the US, state or county on the map (`summary.js`):
+population (Census estimate for the latest July 1, else ACS) and its change since 2020,
+returns filed by the area's active tax preparers last season, and residents' returns
+claiming the EITC (IRS SOI). The **Market analysis** button opens `market.html` for that
+area (`market.html#area=county:54061`, `#area=state:54`, `#area=us`): at a glance; how the
+area compares with the other counties of its state (or the other states), with its rank
+and its percentile among all US counties (states) for population, growth, paid-prepared
+and EITC shares and their change, Schedule C share, income, paid returns per active
+preparer; a sortable table of all those counties (states); trends (population 2020–2025,
+residents' returns, paid-prepared returns, EITC and Schedule C returns over the SOI tax
+years, indexed to the first year, against the state and the US; tax preparers by season);
+client mix; ACS demographics; a print layout.
+
+**Right panel (firms)**: at the top, "Compare firms in" chooses what to compare: the
+current county, ZIP areas / census tracts clicked on the map, a box drawn on the map, or
+firms ticked in the list. Below it: the number of firms, "Filters" (collapsible: filing
+status, firm size, approximate locations), the firm search, and the largest firms in the
+current nation, state or county (top 100 by returns this season: name, legal business name
+when it adds something, city, state and returns; click one to open it); the list and all
+counts follow the search and the filters, and narrow to the selection when ZIP areas,
+tracts or a box are chosen (the map still shows the whole view).
+**Run competitive analysis** opens `analysis.html` with the selection in its address (e.g.
+`analysis.html#sel=zcta:26501,26505&check=54061.14181949`). The report shows, in order:
+who competes here (the 15 largest records with their returns and share of the market — a
+click on a name jumps to it in the firm list — brand groups, sizes, credentials); at a
+glance (residents' paid-prepared returns, active records, Schedule C share); the client mix
+(also on the market page); growth over the extract's three seasons; and every firm in the
+selection (sortable, filterable; pointing at a name shows its business address on a small
+map). It has a print layout. Links: `#area=state:54`, `#area=county:54061`.
+
+**Report pages (top bar)**: on `market.html` and `analysis.html`, **Back** (left of the
+site title) returns to the map at that area or with that selection; on the right, a switch
+between the market and competitive analysis of the same place (the competitive analysis
+needs a county), and **Subscribe for updates**, which opens the MailerLite sign-up form
+(account 723162, form `RjZfUL`; MailerLite's universal script is loaded in the head of both
+pages).
 
 Replaces the R code in `old/` (`data_load_functions.R`). Gender, PTIN, and ACS
 steps from the R code are not ported.
@@ -31,13 +64,16 @@ steps from the R code are not ported.
 | `pipeline/clean.py` | Step 1 – load and clean the three files |
 | `pipeline/geocode.py` | Step 2 – match addresses to `addresscleaner/db.sqlite3`, write Census batches, import results |
 | `pipeline/geocode_submit.py` | Upload batches to the Census geocoder (needs internet; standard library only) |
-| `pipeline/fetch_external.py` | Download boundaries, ACS and SOI for the area profiles (needs internet; standard library only) |
+| `pipeline/fetch_external.py` | Download boundaries, ACS, SOI (2018–2023) and Census population estimates (needs internet; standard library only) |
 | `pipeline/areas.py` | Place firms in state / county / tract / ZCTA; write map boundaries to `docs/geo/<year>/` |
 | `pipeline/census.py` | ACS measures (with margins of error) and SOI measures per area |
 | `pipeline/export.py` | Step 3 – `data/output/ecds_firms_<release>.csv` + `data_dictionary.md` (calls `areas.assign`) |
 | `pipeline/area_stats.py` | Area profiles: provider statistics per area (`docs/data/areas/`) and resident context (`docs/context/`) |
 | `pipeline/build_site.py` | Step 4 – data files for the map in `docs/data/` (and the area files) |
-| `docs/` | The static website (GitHub Pages); `app.js` is the map and the Nation / State / County views, `areas.js` the profile panel |
+| `pipeline/market.py` | Competitive-analysis data in `docs/data/market/` (called by `build_site`); `python3 -m pipeline.market xwalk` builds the ZIP–tract overlay cache once |
+| `pipeline/brands.py` | Brand groups (chains split by spelling, generic names) for the competitor tables |
+| `pipeline/trends.py` | Market-page trend and comparison files in `docs/data/market/trend/` (called by `market`) |
+| `docs/` | The static website (GitHub Pages); `app.js` is the map, the Nation / State / County views and the firm list, `summary.js` the left-panel area summary, `builder.js` the competitive-analysis options, `market.js` the shared data and selection code, `report.js` shared report code, `market.html`/`market-report.js` the market analysis, `analysis.html`/`analysis.js` the competitive analysis. `areas.js` (the old area-profile panel) is no longer loaded |
 | `serve.js` | Local preview server for `docs/` (`node serve.js`) |
 | `tests/` | `python3 -m unittest discover -s tests -t .` |
 
@@ -103,7 +139,10 @@ python3 -m pipeline.fetch_external  # ~250 MB into data/external/ (not in git); 
 
 This downloads the Census 2024 cartographic boundary files (states, counties, 2020
 tracts; 2020 ZCTAs), ACS 2020–2024 5-year estimates (via the Census API, which now
-requires a key) and the IRS SOI tax year 2023 county and ZIP code files. Then
+requires a key), the IRS SOI tax year 2023 county and ZIP code files, the SOI county files
+for tax years 2018–2022 (`SOI_TREND_YEARS`, for the market page's trends) and the Census
+population estimates for states and counties, July 2020–2025 (`POPEST_VINTAGE`). The last
+two need no key: `python3 -m pipeline.fetch_external --only soi popest`. Then
 `./run_pipeline.sh` (or `export` + `build_site`) does the rest:
 
 - `export` places every firm in a state, county, tract and ZCTA by its map location
@@ -128,6 +167,26 @@ share of residents' paid-prepared returns filed by providers registered in the a
 
 To move to newer data, change `GEO_YEAR`, `ACS_YEAR` or `SOI_YEAR` in `pipeline/config.py`,
 run `fetch_external`, and rebuild; new `docs/geo/` and `docs/context/` folders are written.
+
+### Competitive analysis data
+
+`build_site` also writes `docs/data/market/` (~81 MB, ~26 MB gzipped) when the overlay
+cache exists, including `trend/us.json` and `trend/<state>.json` (population and SOI series,
+provider totals by season, US percentiles of the comparison measures; `pipeline/trends.py`)
+for the market page and the left-panel summary. Without the population or earlier SOI
+files the site still works; the growth figures and trend charts are left out. Create it once (about a minute; resumable):
+
+```
+python3 -m pipeline.market xwalk   # data/interim/xwalk/<state>.csv
+python3 -m pipeline.market         # rewrite docs/data/market/ for the current build only
+```
+
+IRS SOI has no tract figures, so tract and box selections split the ZIP figures across
+tracts and scale them to the county totals. The split uses a population-weighted overlay of
+the ZCTA and tract boundaries, or the HUD-USPS ZIP–tract crosswalk (residential ratio) when a
+file with columns ZIP, TRACT, RES_RATIO is in `data/external/hud/` (`.csv` or `.xlsx`;
+download from huduser.gov with a free HUD User account). See the notes at the top of
+`pipeline/market.py`.
 
 ### Publish on GitHub Pages
 

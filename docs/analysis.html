@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Google Tag Manager (Google's install snippet; not loaded when previewing locally with serve.js) -->
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  if (!/^(localhost|127\.0\.0\.1|\[::1\]|)$/.test(location.hostname)) {
+    gtag('js', new Date());
+    var gtm = document.createElement('script');
+    gtm.async = true;
+    gtm.src = 'https://www.googletagmanager.com/gtm.js?id=GTM-5VNP3XL3';
+    document.head.appendChild(gtm);
+  }
+</script>
+<!-- End Google Tag Manager -->
+<!-- MailerLite Universal -->
+<script>
+    (function(w,d,e,u,f,l,n){w[f]=w[f]||function(){(w[f].q=w[f].q||[])
+    .push(arguments);},l=d.createElement(e),l.async=1,l.src=u,
+    n=d.getElementsByTagName(e)[0],n.parentNode.insertBefore(l,n);})
+    (window,document,'script','https://assets.mailerlite.com/js/universal.js','ml');
+    ml('account', '723162');
+</script>
+<!-- End MailerLite Universal -->
+<title>Competitive analysis · Tax Practice Research</title>
+<meta name="description" content="Competitive analysis for tax practices: who competes in an area, their share of the market, filing volumes and growth, and where each firm is.">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="analysis.css">
+</head>
+<body class="report-page">
+<header class="r-top">
+  <div class="r-left">
+    <a id="r-back" class="r-back" href="index.html" title="Back to the map"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Back</a>
+    <a class="r-brand" href="index.html">Tax Practice Research</a>
+  </div>
+  <nav class="r-actions" aria-label="Page actions">
+    <div class="r-switch" role="group" aria-label="Analysis">
+      <a id="v-market" href="market.html">Market<span class="r-wide"> analysis</span></a>
+      <a id="v-comp" aria-current="page">Competitive<span class="r-wide"> analysis</span></a>
+    </div>
+    <button id="r-sub" class="r-sub" type="button" aria-expanded="false" aria-controls="r-subpanel">Subscribe for updates</button>
+  </nav>
+  <div id="r-subpanel" class="r-subpanel" role="dialog" aria-label="Subscribe for updates" hidden>
+    <button type="button" class="r-subclose" aria-label="Close">×</button>
+    <div class="ml-embedded" data-form="RjZfUL"></div>
+  </div>
+</header>
+<main id="report" class="report" aria-live="polite">
+  <p class="r-loading"><span class="spinner"></span> Building the analysis…</p>
+</main>
+<script src="vendor/maplibre-gl.js"></script>
+<script src="market.js"></script>
+<script src="report.js"></script>
+<script src="analysis.js"></script>
+</body>
+</html>

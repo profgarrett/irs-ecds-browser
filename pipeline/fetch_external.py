@@ -12,7 +12,9 @@ Saves to data/external/ (not in git):
           planning regions) and ZCTAs (2020)
   acs/    ACS 2020-2024 5-year estimates from the Census API, one JSON file per level
           (tracts: one per state), estimates and margins of error; table labels in acs/tables/
-  soi/    IRS SOI individual income tax statistics, tax year 2023: county and ZIP code CSVs
+  soi/    IRS SOI individual income tax statistics, tax year 2023: county and ZIP code CSVs;
+          county CSVs for tax years 2018-2022 (trends on the market page)
+  popest/ Census population estimates (vintage 2025): states and counties, 2020-2025
 
 Standard library only. The Census API needs a free key (https://api.census.gov/data/key_signup.html):
 
@@ -34,7 +36,8 @@ import urllib.request
 from pathlib import Path
 
 
-from pipeline.config import ACS_YEAR, EXTERNAL_DIR as EXT, GEO_YEAR, ROOT, SOI_YEAR, ZCTA_YEAR
+from pipeline.config import (ACS_YEAR, EXTERNAL_DIR as EXT, GEO_YEAR, POPEST_VINTAGE, ROOT, SOI_TREND_YEARS,
+                             SOI_YEAR, ZCTA_YEAR)
 
 GEO_BASE = "https://www2.census.gov/geo/tiger"
 BOUNDARIES = {
@@ -55,6 +58,15 @@ SOI_FILES = {   # name -> (url, required)
     f"{yy}incydocguide.docx": (f"https://www.irs.gov/pub/irs-soi/{yy}incydocguide.docx", False),
     f"{yy}zpdoc.docx": (f"https://www.irs.gov/pub/irs-soi/{yy}zpdoc.docx", False),
 }
+# Earlier county files: only for trends, so a missing year is skipped, not an error.
+for _y in SOI_TREND_YEARS:
+    SOI_FILES[f"{str(_y)[2:]}incyallnoagi.csv"] = (f"https://www.irs.gov/pub/irs-soi/{str(_y)[2:]}incyallnoagi.csv", False)
+
+# Census population estimates: one CSV with the US states and counties, July 1 of each year.
+_pv = POPEST_VINTAGE
+POPEST_PAGE = "https://www.census.gov/data/tables/time-series/demo/popest/2020s-counties-total.html"
+POPEST_FILE = (f"co-est{_pv}-alldata.csv",
+               f"https://www2.census.gov/programs-surveys/popest/datasets/2020-{_pv}/counties/totals/co-est{_pv}-alldata.csv")
 
 # ACS detailed-table variables (estimate "E" and margin of error "M" are both fetched).
 ACS_TABLES = {
@@ -228,16 +240,25 @@ def soi(force: bool):
                                f"  {page}\nand save it as {(d / name).relative_to(ROOT)}") from None
 
 
+def popest(force: bool):
+    name, url = POPEST_FILE
+    try:
+        download(url, EXT / "popest" / name, force)
+    except RuntimeError as e:
+        raise RuntimeError(f"{e}\nIf census.gov blocks the script, download {name} by hand from\n"
+                           f"  {POPEST_PAGE}\nand save it as data/external/popest/{name}") from None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--force", action="store_true", help="download files again")
-    ap.add_argument("--only", choices=["acs", "geo", "soi"], nargs="+", help="just these sources")
+    ap.add_argument("--only", choices=["acs", "geo", "soi", "popest"], nargs="+", help="just these sources")
     a = ap.parse_args(argv)
-    steps = a.only or ["geo", "soi", "acs"]
+    steps = a.only or ["geo", "soi", "popest", "acs"]
     failed = []
     for step in steps:
         try:
-            {"acs": acs, "geo": boundaries, "soi": soi}[step](a.force)
+            {"acs": acs, "geo": boundaries, "soi": soi, "popest": popest}[step](a.force)
         except (RuntimeError, OSError, ValueError) as e:
             failed.append(step)
             log(f"FAILED {step}: {e}")

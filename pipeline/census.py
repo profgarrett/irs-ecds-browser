@@ -215,3 +215,101 @@ if __name__ == "__main__":
         print(f"ACS {level}: {len(df):,} areas; share flagged low reliability (max) {low.max():.1%}")
     for name, df in ctx["soi"].items():
         print(f"SOI {name}: {len(df):,} rows; returns {df['returns'].sum():,.0f}")
+
+
+# ---------------------------------------------------------------------------
+# IRS SOI counts for the competitive-analysis report (pipeline.market)
+# ---------------------------------------------------------------------------
+
+# output name -> SOI variable. All are counts of returns except *_amt and agi ($ thousands),
+# so any set of areas can be added up.
+MARKET_SOI = {
+    "n1": "N1",            # returns
+    "prep": "PREP",        # with a paid preparer's signature
+    "elf": "ELF",          # filed electronically
+    "cprep": "CPREP",      # computer-prepared paper returns
+    "vita": "TOTAL_VITA",  # volunteer-prepared (VITA + TCE)
+    "eitc": "N59660",      # earned income credit
+    "schc": "N00900",      # business or professional income (Schedule C)
+    "schc_amt": "A00900",  # its amount, $ thousands
+    "farm": "SCHF",        # farm returns (Schedule F)
+    "se": "N09400",        # self-employment tax
+    "pship": "N26270",     # partnership / S-corporation income
+    "itemized": "N04470",  # itemized deductions
+    "elderly": "ELDERLY",  # primary taxpayer 60 or older
+    "rac": "RAC",          # refund anticipation checks
+    "agi": "A00100",       # adjusted gross income, $ thousands
+}
+
+
+def _market_frame(raw: pd.DataFrame) -> pd.DataFrame:
+    cols = {c.upper(): c for c in raw.columns}
+    out = pd.DataFrame(index=raw.index)
+    for name, var in MARKET_SOI.items():
+        out[name] = pd.to_numeric(raw[cols[var]], errors="coerce") if var in cols else np.nan
+    return out
+
+
+def have_soi_county(year: int) -> bool:
+    return (config.EXTERNAL_DIR / "soi" / f"{str(year)[2:]}incyallnoagi.csv").exists()
+
+
+def soi_county_counts(year: int | None = None) -> pd.DataFrame:
+    """MARKET_SOI counts for a tax year (default config.SOI_YEAR). Index: 'US', 2-digit
+    state FIPS, 5-digit county GEOID (as the IRS wrote it that year: older files have the
+    old Connecticut counties). Variables missing from an older file are NaN."""
+    y = str(year or config.SOI_YEAR)[2:]
+    raw = _read_soi(f"{y}incyallnoagi.csv")
+    cols = {c.upper(): c for c in raw.columns}
+    if "AGI_STUB" in cols:
+        raw = raw[pd.to_numeric(raw[cols["AGI_STUB"]], errors="coerce").fillna(0).eq(0)]
+    st = raw[cols["STATEFIPS"]].str.strip().str.zfill(2)
+    co = raw[cols["COUNTYFIPS"]].str.strip().str.zfill(3)
+    vals = _market_frame(raw)
+    is_state = co.eq("000") & st.ne("00")
+    states = vals[is_state].set_axis(st[is_state])
+    counties = vals[~co.eq("000")].set_axis((st + co)[~co.eq("000")])
+    us = states.sum().to_frame("US").T
+    return pd.concat([us, states, counties])
+
+
+def soi_zip_counts() -> pd.DataFrame:
+    """MARKET_SOI counts by 5-digit ZIP code (ZIPs SOI pools as 99999 are dropped)."""
+    y = str(config.SOI_YEAR)[2:]
+    raw = _read_soi(f"{y}zpallnoagi.csv")
+    cols = {c.upper(): c for c in raw.columns}
+    if "AGI_STUB" in cols:
+        raw = raw[pd.to_numeric(raw[cols["AGI_STUB"]], errors="coerce").fillna(0).eq(0)]
+    z = raw[cols["ZIPCODE"]].str.strip().str.zfill(5)
+    keep = ~z.isin(["00000", "99999"])
+    vals = _market_frame(raw[keep]).set_axis(z[keep])
+    return vals.groupby(level=0).sum(min_count=1)
+
+
+# ---------------------------------------------------------------------------
+# Census population estimates (pipeline.trends)
+# ---------------------------------------------------------------------------
+
+def popest_path():
+    v = config.POPEST_VINTAGE
+    return config.EXTERNAL_DIR / "popest" / f"co-est{v}-alldata.csv"
+
+
+def have_popest() -> bool:
+    return popest_path().exists()
+
+
+def popest() -> pd.DataFrame:
+    """July 1 resident population estimates, one column per year 2020..vintage.
+    Index: 'US' (sum of the states and DC), 2-digit state FIPS, 5-digit county GEOID."""
+    raw = pd.read_csv(popest_path(), dtype=str, encoding="latin-1")
+    raw.columns = [c.strip().upper() for c in raw.columns]
+    years = sorted(int(c[11:]) for c in raw.columns if c.startswith("POPESTIMATE") and c[11:].isdigit())
+    vals = pd.DataFrame({y: pd.to_numeric(raw[f"POPESTIMATE{y}"], errors="coerce") for y in years}, index=raw.index)
+    st = raw["STATE"].str.strip().str.zfill(2)
+    co = raw["COUNTY"].str.strip().str.zfill(3)
+    lev = raw["SUMLEV"].str.strip().astype(int)
+    states = vals[lev.eq(40)].set_axis(st[lev.eq(40)])
+    counties = vals[lev.eq(50)].set_axis((st + co)[lev.eq(50)])
+    us = states.sum().to_frame("US").T
+    return pd.concat([us, states, counties])

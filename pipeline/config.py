@@ -32,6 +32,8 @@ GEO_YEAR = 2024     # cartographic boundary files: 2020 tracts, Connecticut plan
 ZCTA_YEAR = 2020    # ZCTAs are redrawn only for each decennial census
 ACS_YEAR = 2024     # ACS 5-year 2020-2024 (matches the 2024 boundaries)
 SOI_YEAR = 2023     # IRS SOI individual income tax statistics, county and ZIP code data
+SOI_TREND_YEARS = (2018, 2019, 2020, 2021, 2022)   # earlier SOI county files, for trends (market page)
+POPEST_VINTAGE = 2025   # Census population estimates, counties and states, July 1 2020-2025
 
 # --- Outputs -------------------------------------------------------------
 INTERIM_DIR = ROOT / "data" / "interim"
