@@ -74,6 +74,7 @@ steps from the R code are not ported.
 | `pipeline/brands.py` | Brand groups (chains split by spelling, generic names) for the competitor tables |
 | `pipeline/trends.py` | Market-page trend and comparison files in `docs/data/market/trend/` (called by `market`) |
 | `docs/` | The static website (GitHub Pages); `app.js` is the map, the Nation / State / County views and the firm list, `summary.js` the left-panel area summary, `builder.js` the competitive-analysis options, `market.js` the shared data and selection code, `report.js` shared report code, `market.html`/`market-report.js` the market analysis, `analysis.html`/`analysis.js` the competitive analysis. `areas.js` (the old area-profile panel) is no longer loaded |
+| `docs/track.js` | Usage analytics: events to Google Tag Manager / GA4 / BigQuery; setup and queries in `ANALYTICS.md` |
 | `serve.js` | Local preview server for `docs/` (`node serve.js`) |
 | `tests/` | `python3 -m unittest discover -s tests -t .` |
 

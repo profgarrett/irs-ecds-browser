@@ -115,6 +115,7 @@
     peerSort = { key: "pop", dir: -1 };
     render();
     document.title = `${A.name} · Market analysis · Tax Practice Research`;
+    if (window.ECDSTrack) window.ECDSTrack.reportView("market", { area_level: A.level === "us" ? "nation" : A.level, area_id: A.level === "us" ? "US" : A.id, area_name: A.name });
   }
 
   function render() {

@@ -189,7 +189,10 @@
   hooks.listClick = async (k, on) => {
     const row = await rowOf(k);
     if (!row) return;
-    if (on) { S.firms.set(row.id, { co: row.co, id: row.id, k, n: row.n }); checkedK.add(k); }
+    if (on) {
+      S.firms.set(row.id, { co: row.co, id: row.id, k, n: row.n }); checkedK.add(k);
+      if (window.ECDSTrack) window.ECDSTrack.event("firm_select", { firm_id: String(row.id), firm_name: row.n, firm_county: row.co, ui_source: "compare_firms" });
+    }
     else { S.firms.delete(row.id); checkedK.delete(k); }
     renderChips(); changed();
   };

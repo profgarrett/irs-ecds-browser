@@ -4,6 +4,8 @@ raw
 addresscleaner/
 .DS_Store
 
+/Claude outputs
+
 # Pipeline outputs (large / regenerated)
 data/interim/
 data/output/

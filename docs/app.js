@@ -131,7 +131,7 @@
       if (hooks.suppress && hooks.suppress()) return;
       const feats = e.features;
       if (feats.length > 1) showList(e.lngLat, feats.map((f) => f.properties.i));
-      else showFirm(feats[0].geometry.coordinates, feats[0].properties.i);
+      else showFirm(feats[0].geometry.coordinates, feats[0].properties.i, "map_dot");
     });
     for (const l of ["clusters", "points"]) {
       map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"));
@@ -546,8 +546,15 @@
     updateToggle();
     if (hooks.nav) hooks.nav({ ...V });
     writeHash();
+    if (window.ECDSTrack) window.ECDSTrack.areaView(...trackArea());
     apply();
     if (window.ECDSSummary) window.ECDSSummary.show({ ...V });
+  }
+
+  // Usage analytics (track.js): the area on the map, sent with area_view and every other event.
+  function trackArea() { return [V.level, V.level === "nation" ? "US" : V[V.level], placeName(V.level)]; }
+  if (window.ECDSTrack) {
+    window.ECDSTrack.setContext(() => { const [area_level, area_id, area_name] = trackArea(); return { area_level, area_id, area_name }; });
   }
 
   function updateToggle() {
@@ -667,7 +674,7 @@
       if (A.county && A.county[k] >= 0 && pad5(A.county[k]) !== V.county) await goCounty(pad5(A.county[k]), { fit: false });
     }
     map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), 13), offset: [0, Math.round(map.getContainer().clientHeight * 0.25)] });
-    showFirm(ll, k);
+    showFirm(ll, k, "firm_list");
   }
 
   // ---------------------------------------------------------------- popups
@@ -692,7 +699,7 @@
     const p = openPopup(lngLat, html);
     p.getElement().querySelector(".pop-list").addEventListener("click", (e) => {
       const li = e.target.closest("li");
-      if (li) showFirm(lngLat, +li.dataset.k);
+      if (li) showFirm(lngLat, +li.dataset.k, "map_dot_list");
     });
   }
 
@@ -709,7 +716,8 @@
     return S.rows[k % D.rowsPerShard] || {};
   }
 
-  async function showFirm(lngLat, k) {
+  // src says where the click came from (usage analytics): map_dot, map_dot_list, firm_list.
+  async function showFirm(lngLat, k, src) {
     const title = names ? `<h2>${esc(names.n[k])}</h2>` : "";
     openPopup(lngLat, `<div class="pop">${title}<p class="note">Loading details…</p></div>`);
     let d = {};
@@ -717,6 +725,10 @@
       if (err.message === STALE) { popup.setHTML(`<div class="pop">${title}<p class="note">${esc(STALE)}</p></div>`); return; }
       d = {};
     }
+    if (window.ECDSTrack) window.ECDSTrack.firmView({
+      firm_id: d.id != null ? String(d.id) : undefined, firm_name: d.dba || (names && names.n[k]) || d.legal,
+      firm_state: D.states[D.s[k]], firm_county: A.county && A.county[k] >= 0 ? pad5(A.county[k]) : undefined,
+      firm_size: D.sizes[D.z[k]], ui_source: src || "map" });
     const list = (s) => (s ? `<ul>${s.split("; ").map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="note">None listed</p>`);
     const sizeName = D.sizes[D.z[k]];
     const html = `<div class="pop">
@@ -786,7 +798,7 @@
     writeHash: () => writeHash(),
     fit: (bbox, maxZoom) => fit(bbox, maxZoom),
     mapReady: () => mapReady,
-    showFirm: (k) => showFirm([D.x[k], D.y[k]], k),
+    showFirm: (k, src) => showFirm([D.x[k], D.y[k]], k, src),
     go(level, id) {
       if (level === "us" || level === "nation") goNation();
       else if (level === "state") goState(id);

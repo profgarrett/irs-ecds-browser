@@ -35,6 +35,9 @@
     ctx = { st, us: B.us, level: R.kind === "county" || (R.kind === "firms" && R.res.kind === "county") ? "county" : "zcta" };
     render();
     document.title = `${R.name} · Competitive analysis · Tax Practice Research`;
+    if (window.ECDSTrack) window.ECDSTrack.reportView("analysis", {
+      area_level: sel.kind, area_name: R.name, selection: location.hash.slice(1),
+      area_id: sel.kind === "box" ? sel.box.join(",") : sel.kind === "firms" ? sel.firms.map((f) => f.id).join(",") : sel.ids.join(",") });
   }
 
   function render() {
@@ -247,6 +250,7 @@
     }
     popId = f.id;
     popAnchor = anchor || null;
+    if (window.ECDSTrack) window.ECDSTrack.firmView({ firm_id: String(f.id), firm_name: f.n, firm_county: f.co, ui_source: "analysis_list" });
     pop.querySelector(".f-pop-text").innerHTML = `<b>${esc(f.n)}</b>${f.l ? `<span class="muted">${esc(f.l)}</span>` : ""}
       <span>${esc(f.ad || "Street address not listed")}</span><span>${esc(f.c)}${f.ap ? `, ${esc(f.ap)}` : ""}</span>
       ${f.p ? `<span class="f-pop-note">Approximate location: mapped at the ZIP code's center</span>` : ""}`;
