@@ -1,6 +1,6 @@
 /* Usage analytics (setup: ANALYTICS.md in the repo root).
 
-   Pushes named events to the Google Tag Manager data layer (container GTM-5VNP3XL3); one GA4
+   Pushes named events to the Google Tag Manager data layer (container GTM-549WGW6Q); one GA4
    Event tag in GTM forwards them to Google Analytics, and GA4's BigQuery export keeps every
    event with all its parameters. Loaded in the <head> of index.html, market.html and
    analysis.html, right after the GTM snippet; the page scripts call window.ECDSTrack.

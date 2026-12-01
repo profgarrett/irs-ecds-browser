@@ -37,10 +37,13 @@ event is printed to the browser console as `[track] {...}`.
 
 ### 1. GA4 property
 
-1. Two IDs, by design: `GTM-5VNP3XL3` is the Tag Manager container (the only ID in the site's
-   HTML); `G-48SBV38T91` is the GA4 Measurement ID, which lives *inside* the container as a
-   **Google tag** firing on *Initialization – All Pages*. Checked 2026-11-30: the published
-   container (version 1) already has it, and the live site sends hits to `G-48SBV38T91`.
+1. Two IDs, by design: `GTM-549WGW6Q` is the Tag Manager container (account profgarrett.com;
+   the only ID in the site's HTML); `G-48SBV38T91` is the GA4
+   Measurement ID, which lives *inside* the container: the constant variable
+   `GA4 Measurement ID`, used by the **Google Analytics** tag (fires on *Initialization – All
+   Pages*) and by `GA4 - ECDS events`. Until 2026-11-30 the site loaded `GTM-5VNP3XL3`
+   instead, a Google-tag container for the same `G-48SBV38T91` that isn't in this Tag Manager
+   account; it stops being used once the new HTML is live.
 2. Admin → Data collection and modification → **Data streams** → web stream → Enhanced
    measurement ⚙ → Page views → Show advanced settings → **untick "Page changes based on
    browser history events"**. The map rewrites its address on every move; `area_view` already
@@ -51,7 +54,12 @@ event is printed to the browser console as `[track] {...}`.
    traffic** (your office IP or WVU's range), then Admin → Data filters → set the
    "Internal Traffic" filter to *Active*, so your own testing is left out.
 
-### 2. Google Tag Manager (tagmanager.google.com, container GTM-5VNP3XL3)
+### 2. Google Tag Manager (tagmanager.google.com, container GTM-549WGW6Q)
+
+Done 2026-11-30 (workspace 2, not yet published): the 15 variables, the `ECDS events` trigger
+and the `GA4 - ECDS events` tag below. **Publish the container before pushing the HTML that
+loads it**; an unpublished container serves nothing, so the site would send no data at all.
+
 
 1. **Variables → User-Defined Variables → New**, type *Data Layer Variable*, version 2, one for
    each name below. Name each variable `DLV - <name>` and set *Data Layer Variable Name* to
@@ -66,7 +74,7 @@ event is printed to the browser console as `[track] {...}`.
    `^(area_view|firm_view|firm_select|firm_search|filter_change|report_view|print|subscribe_open)$`,
    tick **Use regex matching**, *All Custom Events*. Name it `ECDS events`.
 4. **Tags → New** → *Google Analytics: GA4 Event*.
-   - Measurement ID: `G-48SBV38T91`.
+   - Measurement ID: `{{GA4 Measurement ID}}` (constant `G-48SBV38T91`).
    - Event Name: `{{Event}}`
    - Event Parameters: 15 rows, parameter name → value, e.g. `area_level` → `{{DLV - area_level}}`,
      one per variable from step 1.
